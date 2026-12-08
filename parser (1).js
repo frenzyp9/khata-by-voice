@@ -1,0 +1,331 @@
+/*
+ * Khata by Voice - speech text parser
+ * Understands Hindi (Devanagari), Roman Hindi and Hinglish sentences.
+ * No API keys, no network: plain rules, so it runs anywhere.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.KhataParser = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var DEV_DIGITS = '०१२३४५६७८९';
+
+  var NUMBER_WORDS = {
+    ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6, chhah: 6,
+    saat: 7, aath: 8, nau: 9, das: 10, gyarah: 11, barah: 12, terah: 13, chaudah: 14,
+    pandrah: 15, solah: 16, satrah: 17, atharah: 18, unnis: 19, bees: 20, pachees: 25,
+    tees: 30, chalis: 40, pachaas: 50, pachas: 50, saath: 60, sattar: 70, assi: 80,
+    nabbe: 90, dedh: 1.5, dhai: 2.5,
+    'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पांच': 5, 'पाँच': 5, 'छह': 6, 'छः': 6,
+    'सात': 7, 'आठ': 8, 'नौ': 9, 'दस': 10, 'ग्यारह': 11, 'बारह': 12, 'तेरह': 13,
+    'चौदह': 14, 'पंद्रह': 15, 'पन्द्रह': 15, 'सोलह': 16, 'सत्रह': 17, 'अठारह': 18,
+    'उन्नीस': 19, 'बीस': 20, 'पच्चीस': 25, 'तीस': 30, 'चालीस': 40, 'पचास': 50,
+    'साठ': 60, 'सत्तर': 70, 'अस्सी': 80, 'नब्बे': 90, 'डेढ़': 1.5, 'डेढ': 1.5, 'ढाई': 2.5
+  };
+  var MULTIPLIERS = { sau: 100, 'सौ': 100, hazaar: 1000, hazar: 1000, 'हज़ार': 1000, 'हजार': 1000 };
+
+  var RUPEE = ['rupaye', 'rupay', 'rupya', 'rupaya', 'rupees', 'rupee', 'रुपए', 'रुपये', 'रुपया', 'रुपय', 'रू'];
+  var UNITS = {
+    kilo: 'kg', kg: 'kg', 'किलो': 'kg', gram: 'g', gm: 'g', 'ग्राम': 'g',
+    packet: 'packet', 'पैकेट': 'packet', litre: 'L', liter: 'L', 'लीटर': 'L',
+    dozen: 'dozen', 'दर्जन': 'dozen', piece: 'pc', pc: 'pc', 'पीस': 'pc',
+    bottle: 'bottle', 'बोतल': 'bottle', dabba: 'box', 'डिब्बा': 'box'
+  };
+  var CREDIT_WORDS = ['udhaar', 'udhar', 'udhari', 'उधार', 'उधारी', 'baaki', 'बाकी'];
+  var PAYMENT_WORDS = ['diye', 'diya', 'jama', 'wapas', 'chukaye', 'chukaya', 'paid',
+    'दिए', 'दिये', 'दिया', 'जमा', 'वापस', 'चुकाए', 'चुकाया'];
+  var CASH_WORDS = ['naqad', 'nakad', 'cash', 'नकद', 'कैश'];
+  var FILLERS = ['likh', 'लिख', 'lo', 'लो', 'do', 'दो', 'de', 'दे', 'ke', 'के', 'ka', 'का', 'ki', 'की',
+    'liye', 'लिए', 'par', 'पर', 'me', 'mein', 'में', 'hai', 'है', 'aur', 'और', 'bhi', 'भी',
+    'kar', 'कर', 'karo', 'करो', 'ko', 'को', 'ne', 'ने', 'se', 'से', 'ye', 'ये', 'wo', 'वो',
+    'aaj', 'आज', 'abhi', 'अभी', 'sirf', 'सिर्फ'];
+  var NAME_MARKERS = ['ko', 'को', 'ne', 'ने'];
+  var OWNER_MARKERS = ['ka', 'का', 'ki', 'की', 'ke', 'के'];
+  var HONORIFICS = ['ji', 'जी', 'bhaiya', 'भैया', 'bhai', 'भाई', 'didi', 'दीदी', 'sahab', 'साहब',
+    'uncle', 'अंकल', 'aunty', 'आंटी', 'madam', 'मैडम', 'sir', 'सर'];
+  var VERBS_BEFORE_DO = ['likh', 'लिख', 'de', 'दे', 'kar', 'कर', 'karo', 'करो'];
+
+  // Bargaining: "20 rupaye chhoot", "20 rupaye kam kar diye", "discount 30", "10 rupaye maaf"
+  var DISCOUNT_WORDS = ['chhoot', 'chhut', 'choot', 'chut', 'छूट', 'छुट', 'discount', 'डिस्काउंट', 'डिस्काउन्ट',
+    'off', 'ऑफ', 'kam', 'कम', 'maaf', 'maf', 'माफ', 'माफ़', 'riyayat', 'रियायत', 'kamti', 'कमी',
+    'chhod', 'chod', 'छोड', 'छोड़'];
+  var CONNECTORS = ['ki', 'की', 'ka', 'का', 'ke', 'के', 'par', 'पर'];
+  var DISCOUNT_TAIL = ['kar', 'कर', 'karo', 'करो', 'do', 'दो', 'de', 'दे', 'diye', 'दिए', 'दिये', 'diya', 'दिया',
+    'di', 'दी', 'dena', 'देना', 'gaya', 'गया', 'gayi', 'गयी', 'hai', 'है', 'kiya', 'किया', 'liya', 'लिया', 'lo', 'लो'];
+
+  function has(list, w) { return list.indexOf(w) !== -1; }
+  function isOwn(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
+
+  // ---------- text normalisation ----------
+  function normalize(text) {
+    var t = String(text || '').toLowerCase();
+    t = t.replace(/[०-९]/g, function (d) { return String(DEV_DIGITS.indexOf(d)); });
+    t = t.replace(/₹/g, ' rupaye ');
+    t = t.replace(/(^|\s)rs\.?(?=\s|\d|$)/g, ' rupaye ');
+    t = t.replace(/(\d),(\d)/g, '$1$2');
+    t = t.replace(/\.(?!\d)/g, ' ').replace(/(\D)\./g, '$1 ');
+    t = t.replace(/[।,?!;:"'()\-]/g, ' ');
+    t = t.replace(/(\d)([^\d\s.])/g, '$1 $2').replace(/([^\d\s.])(\d)/g, '$1 $2');
+    return t.replace(/\s+/g, ' ').trim();
+  }
+  function tokenize(text) {
+    var n = normalize(text);
+    return n ? n.split(' ') : [];
+  }
+
+  // ---------- numbers ("ek sau bees" -> 120, "dedh sau" -> 150) ----------
+  function numberAt(tokens, i) {
+    var total = 0, cur = 0, seen = false, j = i;
+    while (j < tokens.length) {
+      var w = tokens[j];
+      if (/^\d+(\.\d+)?$/.test(w)) {
+        cur += parseFloat(w); seen = true;
+      } else if (isOwn(NUMBER_WORDS, w)) {
+        if ((w === 'do' || w === 'दो') && j === i && i > 0 &&
+            (has(VERBS_BEFORE_DO, tokens[i - 1]) || has(DISCOUNT_WORDS, tokens[i - 1]))) break;
+        cur += NUMBER_WORDS[w]; seen = true;
+      } else if (isOwn(MULTIPLIERS, w)) {
+        var m = MULTIPLIERS[w];
+        if (!seen) { cur = 1; seen = true; }
+        if (m === 100) cur = cur * 100;
+        else { total += cur * 1000; cur = 0; }
+      } else {
+        break;
+      }
+      j++;
+    }
+    if (!seen) return null;
+    return { value: total + cur, next: j };
+  }
+
+  function findNumbers(tokens) {
+    var out = [], i = 0;
+    while (i < tokens.length) {
+      var r = numberAt(tokens, i);
+      if (r) { out.push({ value: r.value, start: i, end: r.next }); i = r.next; }
+      else i++;
+    }
+    return out;
+  }
+
+  // ---------- Devanagari -> rough Roman, used to match names across scripts ----------
+  var CONS = {
+    'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n', 'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh',
+    'ञ': 'n', 'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n', 'त': 't', 'थ': 'th', 'द': 'd',
+    'ध': 'dh', 'न': 'n', 'प': 'p', 'फ': 'f', 'ब': 'b', 'भ': 'bh', 'म': 'm', 'य': 'y', 'र': 'r',
+    'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h', 'ज़': 'j', 'फ़': 'f', 'ड़': 'd', 'ढ़': 'dh'
+  };
+  var VOWELS = { 'अ': 'a', 'आ': 'a', 'इ': 'i', 'ई': 'i', 'उ': 'u', 'ऊ': 'u', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au', 'ऋ': 'ri' };
+  var MATRAS = { 'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ृ': 'ri', 'ं': 'n', 'ँ': '', 'ः': 'h' };
+
+  function translit(s) {
+    s = String(s).replace(/़/g, ''); // drop nukta
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i];
+      if (isOwn(CONS, ch)) {
+        out += CONS[ch];
+        var nx = s[i + 1];
+        if (nx === '्') { i++; }
+        else if (nx && isOwn(MATRAS, nx)) { /* matra added on next loop */ }
+        else out += 'a';
+      } else if (isOwn(VOWELS, ch)) out += VOWELS[ch];
+      else if (isOwn(MATRAS, ch)) out += MATRAS[ch];
+      else out += ch;
+    }
+    return out;
+  }
+
+  // consonant skeleton: "Sharma", "sharmaa", "शर्मा" all become "shrm"
+  function skeleton(word) {
+    var t = translit(String(word).toLowerCase());
+    t = t.replace(/w/g, 'v').replace(/ph/g, 'f').replace(/z/g, 'j').replace(/q/g, 'k');
+    t = t.replace(/[aeiou]/g, '').replace(/[^a-z]/g, '');
+    return t.replace(/(.)\1+/g, '$1');
+  }
+
+  function coreTokens(tokens) {
+    return tokens.filter(function (t) { return !has(HONORIFICS, t); });
+  }
+  function skeletons(tokens) {
+    return coreTokens(tokens).map(skeleton).filter(Boolean);
+  }
+
+  // Find which saved customers a spoken name could mean.
+  // customers: [{id, name}], spoken: array of tokens
+  function matchCustomers(spoken, customers) {
+    var sp = skeletons(spoken);
+    var exact = [], partial = [];
+    if (!sp.length) return { exact: exact, partial: partial };
+    customers.forEach(function (c) {
+      var cs = skeletons(tokenize(c.name));
+      if (!cs.length) return;
+      if (cs.length === sp.length && cs.every(function (x, i) { return x === sp[i]; })) exact.push(c);
+      else if (sp.every(function (x) { return cs.indexOf(x) !== -1; })) partial.push(c);
+    });
+    return { exact: exact, partial: partial };
+  }
+
+  function displayName(tokens) {
+    return tokens.map(function (t) {
+      return /^[a-z]/.test(t) ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+    }).join(' ');
+  }
+
+  // ---------- intents ----------
+  function containsAny(tokens, list) {
+    return tokens.some(function (t) { return has(list, t); });
+  }
+
+  function parseYesNo(text) {
+    var t = tokenize(text);
+    var no = ['nahi', 'nahin', 'nahi', 'नहीं', 'नही', 'no', 'galat', 'गलत', 'cancel', 'रद्द', 'ruko', 'रुको'];
+    var yes = ['haan', 'han', 'ha', 'haa', 'हाँ', 'हां', 'हा', 'yes', 'sahi', 'सही', 'theek', 'ठीक', 'ok', 'okay',
+      'bilkul', 'बिल्कुल', 'likho', 'लिखो', 'kar', 'कर'];
+    if (containsAny(t, no)) return 'no';
+    if (containsAny(t, yes)) return 'yes';
+    return null;
+  }
+
+  function parseAmountOnly(text) {
+    var nums = findNumbers(tokenize(text));
+    return nums.length ? nums[0].value : null;
+  }
+
+  function parse(text) {
+    var tokens = tokenize(text);
+    if (!tokens.length) return { intent: 'empty' };
+
+    var asksBalance = containsAny(tokens, ['kitna', 'कितना', 'kitne', 'कितने', 'balance', 'बैलेंस', 'batao', 'बताओ', 'dikhao', 'दिखाओ', 'kya', 'क्या']) &&
+      containsAny(tokens, CREDIT_WORDS.concat(['hisaab', 'हिसाब', 'balance', 'बैलेंस']));
+    var asksSummary = containsAny(tokens, ['aaj', 'आज']) && containsAny(tokens, ['hisaab', 'हिसाब', 'summary', 'सारांश', 'bikri', 'बिक्री']);
+
+    if (asksSummary) return { intent: 'summary' };
+    if (asksBalance || (containsAny(tokens, ['hisaab', 'हिसाब']) && containsAny(tokens, OWNER_MARKERS) && !containsAny(tokens, ['aaj', 'आज']))) {
+      var idx = -1;
+      for (var i = 0; i < tokens.length; i++) { if (has(OWNER_MARKERS, tokens[i])) { idx = i; break; } }
+      var nameTokens = idx > 0 ? tokens.slice(0, idx) : [];
+      return { intent: 'balance', nameTokens: nameTokens, name: displayName(nameTokens) };
+    }
+    return parseEntry(tokens);
+  }
+
+  // Finds one discount phrase. Returns {value, used} where used marks every token the phrase consumed
+  // (the number, "rupaye", connectors like "ki", the discount word and trailing verbs like "kar diye").
+  function findDiscount(rest) {
+    var used = {}, value = 0;
+    for (var d = 0; d < rest.length; d++) {
+      if (!has(DISCOUNT_WORDS, rest[d])) continue;
+      var val = null, tailFrom = d + 1, mark = [d];
+      var after = numberAt(rest, d + 1);
+      if (after) {
+        // "chhoot 20 rupaye", "discount 30"
+        val = after.value; tailFrom = after.next;
+        for (var k = d + 1; k < after.next; k++) mark.push(k);
+        if (has(RUPEE, rest[tailFrom])) { mark.push(tailFrom); tailFrom++; }
+      } else {
+        // "20 rupaye chhoot", "20 rupaye ki chhoot", "20 rupaye kam kar diye"
+        var j = d - 1;
+        while (j >= 0 && has(CONNECTORS, rest[j])) { mark.push(j); j--; }
+        if (j >= 0 && has(RUPEE, rest[j])) { mark.push(j); j--; }
+        var start = -1, v = null;
+        if (j >= 0 && /^\d+(\.\d+)?$/.test(rest[j])) { start = j; v = parseFloat(rest[j]); }
+        else {
+          for (var s = j; s >= 0 && s >= j - 4; s--) {
+            var r = numberAt(rest, s);
+            if (r && r.next === j + 1) { start = s; v = r.value; }
+          }
+        }
+        if (start < 0) continue;
+        val = v;
+        for (var q = start; q <= j; q++) mark.push(q);
+      }
+      if (val === null) continue;
+      while (tailFrom < rest.length && has(DISCOUNT_TAIL, rest[tailFrom])) { mark.push(tailFrom); tailFrom++; }
+      mark.forEach(function (idx) { used[idx] = true; });
+      value = val;
+      break;
+    }
+    return { value: value, used: used };
+  }
+
+  function parseEntry(tokens) {
+    var marker = -1;
+    for (var i = 1; i < tokens.length; i++) { if (has(NAME_MARKERS, tokens[i])) { marker = i; break; } }
+    var nameTokens = marker > 0 ? tokens.slice(0, marker) : [];
+    var markerWord = marker > 0 ? tokens[marker] : null;
+    var rest = marker > 0 ? tokens.slice(marker + 1) : tokens.slice();
+
+    var disc = findDiscount(rest);
+    var work = rest.map(function (w, i) { return disc.used[i] ? '_' : w; });
+    var nums = findNumbers(work);
+    var consumed = {};
+    Object.keys(disc.used).forEach(function (k) { consumed[k] = true; });
+    var amount = null, qty = null, unit = null;
+
+    nums.forEach(function (n) {
+      for (var k = n.start; k < n.end; k++) consumed[k] = true;
+      var after = rest[n.end];
+      n.rupee = has(RUPEE, after);
+      n.unit = isOwn(UNITS, after) ? UNITS[after] : null;
+      if (n.rupee) consumed[n.end] = true;
+      if (n.unit) consumed[n.end] = true;
+    });
+
+    var rupeeNum = nums.filter(function (n) { return n.rupee; })[0];
+    if (rupeeNum) amount = rupeeNum.value;
+    else if (markerWord === 'ne' || markerWord === 'ने') {
+      var plain = nums.filter(function (n) { return !n.unit; })[0];
+      if (plain) amount = plain.value;
+    } else {
+      var plains = nums.filter(function (n) { return !n.unit; });
+      if (plains.length) amount = plains[plains.length - 1].value;
+    }
+    var unitNum = nums.filter(function (n) { return n.unit; })[0];
+    if (unitNum) { qty = unitNum.value; unit = unitNum.unit; }
+
+    // words inside the discount phrase ("kam kar diye") must not count as payment words
+    var free = rest.filter(function (w, i) { return !disc.used[i]; });
+    var type = 'cash';
+    if (markerWord === 'ne' || markerWord === 'ने' || containsAny(free, PAYMENT_WORDS)) type = 'payment';
+    else if (containsAny(free, CREDIT_WORDS)) type = 'credit';
+    else if (containsAny(free, CASH_WORDS)) type = 'cash';
+
+    var itemWords = [];
+    rest.forEach(function (w, idx) {
+      if (consumed[idx]) return;
+      if (has(RUPEE, w) || has(CREDIT_WORDS, w) || has(PAYMENT_WORDS, w) || has(CASH_WORDS, w) || has(FILLERS, w)) return;
+      if (isOwn(UNITS, w)) return;
+      itemWords.push(w);
+    });
+
+    var missing = [];
+    if (!nameTokens.length) missing.push('name');
+    if (amount === null || amount === undefined) missing.push('amount');
+
+    return {
+      intent: 'entry',
+      nameTokens: nameTokens,
+      name: displayName(nameTokens),
+      item: itemWords.join(' '),
+      qty: qty,
+      unit: unit,
+      amount: amount,
+      discount: disc.value || 0,
+      type: type,
+      missing: missing
+    };
+  }
+
+  return {
+    normalize: normalize,
+    tokenize: tokenize,
+    parse: parse,
+    parseYesNo: parseYesNo,
+    parseAmountOnly: parseAmountOnly,
+    skeleton: skeleton,
+    matchCustomers: matchCustomers,
+    displayName: displayName
+  };
+});
