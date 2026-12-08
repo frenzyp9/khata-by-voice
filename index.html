@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Khata by Voice | खाता बाय वॉइस</title>
+<style>
+  :root {
+    --bg: #fffbf0; --ink: #1b1b1b; --muted: #5d5d5d; --card: #ffffff; --line: #e6dfc8;
+    --green: #0d6b3f; --green-dark: #084b2c; --amber: #f2b705; --red: #b3261e; --blue: #1a4fd0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, "Noto Sans Devanagari", "Segoe UI", sans-serif; font-size: 18px; padding-bottom: 92px; }
+  header { background: var(--green); color: #fff; padding: 14px 18px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 2px 0 0; font-size: 14px; opacity: .9; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 16px; margin: 14px 0; }
+  .center { text-align: center; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .chip { display: inline-block; background: #fff3c4; border: 1px solid var(--amber); border-radius: 999px; padding: 6px 12px; font-size: 15px; margin: 4px 0; }
+  .mic { width: 170px; height: 170px; border-radius: 50%; border: 6px solid var(--green-dark); background: var(--green); color: #fff; font-size: 24px; font-weight: 700; cursor: pointer; margin: 8px auto; display: block; }
+  .mic small { display: block; font-size: 15px; font-weight: 500; opacity: .9; }
+  .mic.on { background: var(--red); border-color: #7a1712; animation: pulse 1.1s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(179,38,30,.5); } 100% { box-shadow: 0 0 0 26px rgba(179,38,30,0); } }
+  button { font: inherit; }
+  .btn { border: 3px solid var(--ink); background: #fff; border-radius: 14px; padding: 12px 16px; font-weight: 700; cursor: pointer; min-height: 52px; }
+  .btn.go { background: var(--green); color: #fff; border-color: var(--green-dark); }
+  .btn.no { background: #fff; color: var(--red); border-color: var(--red); }
+  .btn.sel { background: var(--amber); }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .row > .btn { flex: 1 1 120px; }
+  .big { font-size: 34px; font-weight: 800; }
+  .owe { color: var(--red); } .clear { color: var(--green); }
+  .heard { font-size: 15px; color: var(--muted); min-height: 22px; }
+  .msg { background: #ffe9e7; border: 2px solid var(--red); border-radius: 12px; padding: 10px 14px; font-size: 16px; }
+  .ask { background: #e8f0ff; border: 2px solid var(--blue); border-radius: 12px; padding: 12px 14px; font-weight: 700; }
+  form.typed { display: flex; gap: 8px; margin-top: 10px; }
+  form.typed input { flex: 1; font: inherit; padding: 12px; border: 2px solid var(--ink); border-radius: 12px; min-width: 0; }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list li { display: flex; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  ul.list li:last-child { border-bottom: 0; }
+  .cust { cursor: pointer; }
+  .amt { font-weight: 800; white-space: nowrap; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 8px; background: #eee; }
+  .tag.credit { background: #ffe0dd; } .tag.payment { background: #d8f2e2; } .tag.cash { background: #e9e9e9; }
+  textarea { width: 100%; font: inherit; padding: 10px; border: 2px solid var(--ink); border-radius: 12px; min-height: 110px; }
+  nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: #fff; border-top: 3px solid var(--green); }
+  nav.tabs button { flex: 1; border: 0; background: #fff; padding: 12px 4px; font-weight: 700; font-size: 16px; cursor: pointer; }
+  nav.tabs button.active { background: var(--green); color: #fff; }
+  nav.tabs span { display: block; font-size: 12px; font-weight: 500; }
+  .footer { text-align: center; margin: 24px 0 8px; }
+  .link { background: none; border: 0; color: var(--blue); text-decoration: underline; cursor: pointer; font-size: 14px; }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 100px; background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 12px; font-size: 16px; z-index: 5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>खाता बाय वॉइस · Khata by Voice</h1>
+  <p>बोलिए, खाता अपने आप लिखा जाएगा · Speak, and the ledger writes itself</p>
+</header>
+<main id="app"></main>
+<nav class="tabs">
+  <button data-act="goHome" id="tabHome">होम<span>Home</span></button>
+  <button data-act="goLedger" id="tabLedger">खाता<span>Ledger</span></button>
+  <button data-act="goSummary" id="tabSummary">आज का हिसाब<span>Summary</span></button>
+</nav>
+<div id="toast" class="toast" style="display:none"></div>
+
+<script src="parser.js"></script>
+<script>
+(function () {
+  'use strict';
+  var P = window.KhataParser;
+  var KEY = 'khata_by_voice_v1';
+  var DAY = 86400000;
+
+  // ---------- data ----------
+  function uid(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+  function seed() {
+    var now = Date.now();
+    var cs = [
+      { id: 'c1', name: 'Sharma ji' },
+      { id: 'c2', name: 'Ramesh Kumar' },
+      { id: 'c3', name: 'Ramesh Yadav' },
+      { id: 'c4', name: 'Sunita didi' },
+      { id: 'c5', name: 'Mohan Lal' }
+    ];
+    function e(c, type, item, amount, daysAgo, hour, disc) {
+      var d = new Date(now - daysAgo * DAY); d.setHours(hour || 11, 0, 0, 0);
+      return { id: uid('e'), cid: c, type: type, item: item, qty: null, unit: null, amount: amount, discount: disc || 0, ts: d.getTime() };
+    }
+    var es = [
+      e('c1', 'credit', 'चीनी', 40, 5), e('c1', 'credit', 'नमक', 10, 4),
+      e('c2', 'credit', 'राशन', 220, 6), e('c2', 'payment', '', 100, 2), e('c2', 'credit', 'तेल', 90, 0, 9, 10),
+      e('c3', 'credit', 'दूध', 75, 3),
+      e('c4', 'credit', 'आटा', 150, 7), e('c4', 'credit', 'तेल', 60, 1), e('c4', 'payment', '', 50, 0, 10),
+      e('c5', 'credit', 'चावल', 180, 8), e('c5', 'cash', 'बिस्कुट', 85, 0, 12, 5),
+      e('c1', 'cash', 'चाय पत्ती', 60, 0, 13)
+    ];
+    return { customers: cs, entries: es };
+  }
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (raw) { var d = JSON.parse(raw); if (d && d.customers && d.entries) return d; }
+    } catch (e) {}
+    return seed();
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
+  var data = load();
+
+  var ui = { screen: 'home', selected: null, heard: '', listening: false, pending: null, msg: '', reminder: null, silentTries: 0 };
+
+  // ---------- helpers ----------
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function fmt(n) { return '₹' + Number(n).toLocaleString('en-IN'); }
+  function custById(id) { return data.customers.filter(function (c) { return c.id === id; })[0]; }
+  // A discount lowers what a credit/cash sale is worth. On a payment it is an amount the shopkeeper waived ("maaf").
+  function effect(e) {
+    var d = e.discount || 0;
+    return e.type === 'credit' ? e.amount - d : e.type === 'payment' ? -(e.amount + d) : 0;
+  }
+  function netOf(e) { return e.type === 'payment' ? e.amount : e.amount - (e.discount || 0); }
+  function balanceOf(cid) {
+    return data.entries.reduce(function (s, e) { return e.cid === cid ? s + effect(e) : s; }, 0);
+  }
+  function isToday(ts) { return new Date(ts).toDateString() === new Date().toDateString(); }
+  function dateStr(ts) {
+    var d = new Date(ts);
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  }
+  var TYPE_HI = { credit: 'उधार', payment: 'जमा', cash: 'नकद' };
+  var UNIT_HI = { kg: 'किलो', g: 'ग्राम', packet: 'पैकेट', L: 'लीटर', dozen: 'दर्जन', pc: 'पीस', bottle: 'बोतल', box: 'डिब्बा' };
+  function toast(t) {
+    var el = document.getElementById('toast'); el.textContent = t; el.style.display = 'block';
+    clearTimeout(toast.t); toast.t = setTimeout(function () { el.style.display = 'none'; }, 2200);
+  }
+
+  // ---------- speech out ----------
+  function say(text, cb) {
+    if (!('speechSynthesis' in window)) { if (cb) cb(); return; }
+    try {
+      speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(text);
+      u.lang = 'hi-IN'; u.rate = 0.95;
+      var v = (speechSynthesis.getVoices() || []).filter(function (x) { return x.lang && x.lang.toLowerCase().indexOf('hi') === 0; })[0];
+      if (v) u.voice = v;
+      u.onend = function () { if (cb) cb(); };
+      u.onerror = function () { if (cb) cb(); };
+      speechSynthesis.speak(u);
+    } catch (e) { if (cb) cb(); }
+  }
+  function ask(text) { say(text, function () { startListening(true); }); }
+
+  // ---------- speech in ----------
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec = null;
+
+  function startListening(auto) {
+    if (!SR) {
+      ui.msg = 'यह ब्राउज़र आवाज़ नहीं सुन सकता। Chrome में खोलिए, या नीचे लिखिए। (Voice needs Chrome; you can type below.)';
+      render(); return;
+    }
+    if (ui.listening) return;
+    try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
+    rec = new SR();
+    rec.lang = 'hi-IN'; rec.interimResults = false; rec.maxAlternatives = 3; rec.continuous = false;
+    var got = false;
+    rec.onstart = function () { ui.listening = true; ui.msg = ''; render(); };
+    rec.onresult = function (ev) {
+      got = true;
+      var res = ev.results[0];
+      var alts = [];
+      for (var i = 0; i < res.length; i++) alts.push({ t: res[i].transcript, c: res[i].confidence });
+      var best = alts.filter(function (a) { var p = P.parse(a.t); return p.intent !== 'entry' || !p.missing.length; })[0] || alts[0];
+      if (best.c && best.c < 0.45 && !(P.parse(best.t).intent !== 'entry' || !P.parse(best.t).missing.length)) {
+        ui.heard = best.t; ui.silentTries++;
+        if (ui.silentTries >= 2) { ui.msg = 'आवाज़ साफ़ नहीं आई। आप नीचे लिख भी सकते हैं।'; say('आप नीचे लिख भी सकते हैं।'); render(); }
+        else { say('दोबारा बोलिए।', function () { startListening(true); }); render(); }
+        return;
+      }
+      ui.silentTries = 0;
+      handle(best.t);
+    };
+    rec.onerror = function (ev) {
+      ui.listening = false;
+      if (ev.error === 'no-speech') {
+        ui.silentTries++;
+        if (ui.silentTries >= 2) { ui.msg = 'कुछ सुनाई नहीं दिया। आप नीचे लिख भी सकते हैं।'; say('आप नीचे लिख भी सकते हैं।'); }
+        else { say('बोलिए, मैं सुन रहा हूँ।', function () { startListening(true); }); }
+      } else if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        ui.msg = 'माइक की अनुमति दीजिए (browser settings में Microphone: Allow)। तब तक नीचे लिखिए।';
+      } else if (ev.error === 'network') {
+        ui.msg = 'आवाज़ पहचानने के लिए इंटरनेट चाहिए। नीचे लिखिए।';
+      } else if (ev.error === 'audio-capture') {
+        ui.msg = 'माइक नहीं मिला। नीचे लिखिए।';
+      } else if (ev.error !== 'aborted') {
+        ui.msg = 'कुछ गड़बड़ हुई। दोबारा कोशिश कीजिए या नीचे लिखिए।';
+      }
+      render();
+    };
+    rec.onend = function () { ui.listening = false; render(); };
+    try { rec.start(); } catch (e) { ui.listening = false; }
+  }
+  function stopListening() { try { if (rec) rec.stop(); } catch (e) {} ui.listening = false; render(); }
+
+  // ---------- conversation ----------
+  function handle(text) {
+    ui.heard = text; ui.msg = '';
+    if (ui.pending) { return handlePending(text); }
+    var p = P.parse(text);
+    if (p.intent === 'empty') { render(); return; }
+    if (p.intent === 'summary') { go('summary'); speakSummary(); return; }
+    if (p.intent === 'balance') { return doBalance(p.nameTokens); }
+    return startEntry(p);
+  }
+
+  function resolveCustomer(nameTokens) {
+    var m = P.matchCustomers(nameTokens, data.customers);
+    if (m.exact.length === 1) return { cust: m.exact[0] };
+    if (m.exact.length > 1) return { options: m.exact };
+    if (m.partial.length === 1) return { cust: m.partial[0] };
+    if (m.partial.length > 1) return { options: m.partial };
+    return { isNew: true };
+  }
+
+  function startEntry(p) {
+    var draft = { nameTokens: p.nameTokens, name: p.name, item: p.item, qty: p.qty, unit: p.unit, amount: p.amount, discount: p.discount || 0, type: p.type, cid: null, isNew: false };
+    if (!p.nameTokens.length) {
+      ui.pending = { kind: 'name', draft: draft }; render();
+      return ask('किसके नाम पर लिखूँ?');
+    }
+    continueEntry(draft);
+  }
+
+  function continueEntry(draft) {
+    if (!draft.cid && !draft.isNew) {
+      var r = resolveCustomer(draft.nameTokens);
+      if (r.cust) { draft.cid = r.cust.id; draft.name = r.cust.name; }
+      else if (r.options) {
+        ui.pending = { kind: 'who', draft: draft, options: r.options, then: 'entry' }; render();
+        return ask('कौन से ' + draft.name + '? ' + r.options.map(function (o) { return o.name; }).join(', ') + '।');
+      } else { draft.isNew = true; }
+    }
+    if (draft.amount == null) {
+      ui.pending = { kind: 'amount', draft: draft }; render();
+      return ask(draft.discount ? 'छूट से पहले कितने रुपये?' : 'कितने रुपये?');
+    }
+    askConfirm(draft);
+  }
+
+  function entrySentence(d) {
+    var parts = [d.name + ','];
+    if (d.qty) parts.push(d.qty + ' ' + (UNIT_HI[d.unit] || '') + (d.item ? ' ' + d.item + ',' : ','));
+    else if (d.item) parts.push(d.item + ',');
+    parts.push(d.amount + ' रुपये,');
+    if (d.discount) parts.push(d.type === 'payment' ? d.discount + ' रुपये माफ़,' : d.discount + ' रुपये की छूट, यानी ' + (d.amount - d.discount) + ' रुपये,');
+    parts.push(TYPE_HI[d.type] + '।');
+    return parts.join(' ');
+  }
+
+  function askConfirm(draft) {
+    if (draft.type !== 'payment' && draft.discount >= draft.amount) draft.discount = 0;
+    ui.pending = { kind: 'confirm', draft: draft }; render();
+    ask(entrySentence(draft) + ' सही है?');
+  }
+
+  function commit(draft) {
+    var cid = draft.cid;
+    if (!cid) {
+      var c = { id: uid('c'), name: draft.name };
+      data.customers.push(c); cid = c.id;
+    }
+    data.entries.push({ id: uid('e'), cid: cid, type: draft.type, item: draft.item || '', qty: draft.qty, unit: draft.unit, amount: Number(draft.amount), discount: Number(draft.discount || 0), ts: Date.now() });
+    save();
+    ui.pending = null;
+    var bal = balanceOf(cid);
+    var cust = custById(cid);
+    toast('लिख लिया ✓');
+    render();
+    say('लिख लिया। ' + cust.name + ' का कुल बाकी ' + bal + ' रुपये।');
+  }
+
+  function handlePending(text) {
+    var pd = ui.pending;
+    if (pd.kind === 'confirm') {
+      var yn = P.parseYesNo(text);
+      if (yn === 'yes') return commit(pd.draft);
+      if (yn === 'no') { ui.pending = null; render(); return say('ठीक है, रद्द किया। दोबारा बोलिए।'); }
+      render(); return ask('हाँ या नहीं बोलिए, या बटन दबाइए।');
+    }
+    if (pd.kind === 'amount') {
+      var n = P.parseAmountOnly(text);
+      if (n == null) { render(); return ask('रकम समझ नहीं आई। कितने रुपये?'); }
+      pd.draft.amount = n; ui.pending = null; return continueEntry(pd.draft);
+    }
+    if (pd.kind === 'name') {
+      var toks = P.tokenize(text);
+      if (!toks.length) { render(); return ask('किसके नाम पर लिखूँ?'); }
+      pd.draft.nameTokens = toks; pd.draft.name = P.displayName(toks); ui.pending = null; return continueEntry(pd.draft);
+    }
+    if (pd.kind === 'who') {
+      var m = P.matchCustomers(P.tokenize(text), pd.options);
+      var pick = m.exact[0] || (m.partial.length === 1 ? m.partial[0] : null);
+      if (!pick) { render(); return ask('समझ नहीं आया। बटन दबाइए।'); }
+      return pickWho(pick.id);
+    }
+  }
+
+  function pickWho(cid) {
+    var pd = ui.pending; if (!pd) return;
+    if (pd.then === 'balance') { ui.pending = null; return showBalance(cid); }
+    pd.draft.cid = cid; pd.draft.name = custById(cid).name; ui.pending = null; continueEntry(pd.draft);
+  }
+
+  function doBalance(nameTokens) {
+    if (!nameTokens.length) { render(); return ask('किसका हिसाब देखना है?'); }
+    var r = resolveCustomer(nameTokens);
+    if (r.cust) return showBalance(r.cust.id);
+    if (r.options) {
+      ui.pending = { kind: 'who', options: r.options, then: 'balance' }; render();
+      return ask('कौन से ' + P.displayName(nameTokens) + '? ' + r.options.map(function (o) { return o.name; }).join(', ') + '।');
+    }
+    ui.msg = 'यह ग्राहक नहीं मिला: ' + P.displayName(nameTokens); render();
+    say('यह ग्राहक नहीं मिला।');
+  }
+
+  function showBalance(cid) {
+    ui.selected = cid; ui.screen = 'detail'; ui.reminder = null; render();
+    speakBalance(cid);
+  }
+  function speakBalance(cid) {
+    var c = custById(cid), b = balanceOf(cid);
+    say(b > 0 ? c.name + ' का कुल बाकी ' + b + ' रुपये है।' : c.name + ' का कुछ बाकी नहीं है।');
+  }
+
+  // ---------- summary ----------
+  function summary() {
+    var t = data.entries.filter(function (e) { return isToday(e.ts); });
+    var sum = function (type) { return t.filter(function (e) { return e.type === type; }).reduce(function (s, e) { return s + netOf(e); }, 0); };
+    var credit = sum('credit'), cash = sum('cash'), pay = sum('payment');
+    var disc = t.reduce(function (s, e) { return s + (e.discount || 0); }, 0);
+    var top = data.customers.map(function (c) { return { c: c, b: balanceOf(c.id) }; })
+      .filter(function (x) { return x.b > 0; }).sort(function (a, b) { return b.b - a.b; }).slice(0, 3);
+    return { sales: credit + cash, credit: credit, cash: cash, pay: pay, disc: disc, top: top, count: t.length };
+  }
+  function speakSummary() {
+    var s = summary();
+    var txt = 'आज की बिक्री ' + s.sales + ' रुपये। नया उधार ' + s.credit + ' रुपये। जमा ' + s.pay + ' रुपये।' + (s.disc ? ' छूट ' + s.disc + ' रुपये दी।' : '');
+    if (s.top.length) txt += ' सबसे ज़्यादा बाकी: ' + s.top.map(function (x) { return x.c.name + ' ' + x.b + ' रुपये'; }).join(', ') + '।';
+    say(txt);
+  }
+
+  // ---------- navigation ----------
+  function go(screen, id) { ui.screen = screen; ui.selected = id || null; ui.reminder = null; render(); window.scrollTo(0, 0); }
+
+  // ---------- views ----------
+  function entryLine(e) {
+    var c = custById(e.cid);
+    var what = (e.qty ? e.qty + ' ' + (UNIT_HI[e.unit] || '') + ' ' : '') + (e.item || '');
+    return '<li><div><strong>' + esc(c ? c.name : '?') + '</strong> <span class="tag ' + e.type + '">' + TYPE_HI[e.type] + '</span><br><span class="muted">' + esc(what) + (what ? ' · ' : '') + dateStr(e.ts) + '</span></div><div class="amt">' + (e.type === 'payment' ? '−' : '') + fmt(netOf(e)) + (e.discount ? '<br><span class="muted">' + (e.type === 'payment' ? 'माफ़ ' : 'छूट ') + fmt(e.discount) + '</span>' : '') + '</div></li>';
+  }
+
+  function homeView() {
+    var h = '<div class="card center">';
+    h += '<div class="muted">ऐसे बोलिए · Try saying</div>';
+    h += '<div class="chip">शर्मा जी को 2 किलो चावल, 120 रुपये, उधार</div><br>';
+    h += '<div class="chip">रमेश को तेल 120 रुपये, 20 रुपये छूट, उधार</div><br>';
+    h += '<div class="chip">शर्मा जी ने 50 रुपये दिए</div><div class="chip">शर्मा जी का कितना बाकी है?</div> <div class="chip">आज का हिसाब</div>';
+    h += '<button class="mic ' + (ui.listening ? 'on' : '') + '" data-act="mic" aria-label="Speak">' + (ui.listening ? 'सुन रहा हूँ…<small>Listening</small>' : '🎤 बोलिए<small>Speak</small>') + '</button>';
+    h += '<div class="heard">' + (ui.heard ? 'सुना: “' + esc(ui.heard) + '”' : '') + '</div>';
+    h += '</div>';
+    if (ui.msg) h += '<div class="msg">' + esc(ui.msg) + '</div>';
+    h += pendingView();
+    h += '<form class="typed" id="typedForm"><input id="typedIn" autocomplete="off" placeholder="यहाँ लिखें · Type here"><button class="btn go" type="submit">भेजें</button></form>';
+    h += '<div class="card"><strong>हाल की एंट्री · Recent</strong><ul class="list">';
+    var recent = data.entries.slice().sort(function (a, b) { return b.ts - a.ts; }).slice(0, 5);
+    h += recent.map(entryLine).join('') + '</ul></div>';
+    h += '<div class="footer"><button class="link" data-act="reset">डेमो डेटा रीसेट · Reset demo data</button></div>';
+    return h;
+  }
+
+  function pendingView() {
+    var pd = ui.pending; if (!pd) return '';
+    if (pd.kind === 'confirm') {
+      var d = pd.draft;
+      var h = '<div class="card"><strong>क्या यह सही है? · Is this right?</strong>';
+      h += '<div class="big">' + esc(d.name) + (d.isNew ? ' <span class="tag">नया ग्राहक</span>' : '') + '</div>';
+      h += '<div>' + esc((d.qty ? d.qty + ' ' + (UNIT_HI[d.unit] || '') + ' ' : '') + (d.item || '—')) + '</div>';
+      var dsc = d.discount || 0, isPay = d.type === 'payment';
+      h += '<div class="big">' + fmt(d.amount) + '</div>';
+      h += '<div class="row" style="margin:6px 0;align-items:center"><span>' + (isPay ? 'माफ़ · Waived' : 'छूट · Discount') + ' ' + fmt(dsc) + '</span>' +
+        '<button class="btn" data-act="disc" data-v="-10">−10</button><button class="btn" data-act="disc" data-v="10">+10</button></div>';
+      if (dsc) h += '<div class="muted">' + (isPay ? 'बाकी से घटेगा ' + fmt(d.amount + dsc) : 'कुल ' + fmt(d.amount - dsc)) + '</div>';
+      h += '<div class="row" style="margin:10px 0">';
+      ['credit', 'cash', 'payment'].forEach(function (t) {
+        h += '<button class="btn ' + (d.type === t ? 'sel' : '') + '" data-act="setType" data-v="' + t + '">' + TYPE_HI[t] + '</button>';
+      });
+      h += '</div><div class="row"><button class="btn go" data-act="yes">हाँ, लिखो ✓</button><button class="btn no" data-act="no">नहीं ✗</button></div></div>';
+      return h;
+    }
+    if (pd.kind === 'who') {
+      return '<div class="ask">कौन से? · Which one?</div><div class="row" style="margin:10px 0">' +
+        pd.options.map(function (o) { return '<button class="btn" data-act="who" data-v="' + o.id + '">' + esc(o.name) + '</button>'; }).join('') + '</div>';
+    }
+    if (pd.kind === 'amount') return '<div class="ask">कितने रुपये? · How many rupees? (बोलिए या नीचे लिखिए)</div>';
+    if (pd.kind === 'name') return '<div class="ask">किसके नाम पर लिखूँ? · Whose name? (बोलिए या नीचे लिखिए)</div>';
+    return '';
+  }
+
+  function ledgerView() {
+    var rows = data.customers.map(function (c) { return { c: c, b: balanceOf(c.id) }; }).sort(function (a, b) { return b.b - a.b; });
+    var total = rows.reduce(function (s, r) { return s + Math.max(0, r.b); }, 0);
+    var h = '<div class="card center"><div class="muted">कुल बाकी · Total outstanding</div><div class="big owe">' + fmt(total) + '</div></div>';
+    h += '<div class="card"><ul class="list">' + rows.map(function (r) {
+      return '<li class="cust" data-act="open" data-v="' + r.c.id + '"><strong>' + esc(r.c.name) + '</strong><span class="amt ' + (r.b > 0 ? 'owe' : 'clear') + '">' + (r.b > 0 ? fmt(r.b) : 'कुछ नहीं') + '</span></li>';
+    }).join('') + '</ul></div>';
+    return h;
+  }
+
+  function detailView() {
+    var c = custById(ui.selected); if (!c) return ledgerView();
+    var bal = balanceOf(c.id);
+    var es = data.entries.filter(function (e) { return e.cid === c.id; }).sort(function (a, b) { return a.ts - b.ts; });
+    var run = 0;
+    var lines = es.map(function (e) {
+      run += effect(e);
+      var what = (e.qty ? e.qty + ' ' + (UNIT_HI[e.unit] || '') + ' ' : '') + (e.item || '');
+      return '<li><div><span class="tag ' + e.type + '">' + TYPE_HI[e.type] + '</span> ' + esc(what) + '<br><span class="muted">' + dateStr(e.ts) + '</span></div><div class="amt">' + (e.type === 'payment' ? '−' : e.type === 'credit' ? '+' : '') + fmt(netOf(e)) + (e.discount ? '<br><span class="muted">' + (e.type === 'payment' ? 'माफ़ ' + fmt(e.discount) : fmt(e.amount) + ' − ' + fmt(e.discount) + ' छूट') + '</span>' : '') + '<br><span class="muted">बाकी ' + fmt(run) + '</span></div></li>';
+    }).reverse().join('');
+    var h = '<button class="link" data-act="goLedger">← वापस · Back</button>';
+    h += '<div class="card center"><div class="big">' + esc(c.name) + '</div><div class="muted">कुल बाकी · Balance</div><div class="big ' + (bal > 0 ? 'owe' : 'clear') + '">' + fmt(bal) + '</div>';
+    h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="speakBal">🔊 सुनें</button><button class="btn go" data-act="remind">📩 याद दिलाएँ</button></div></div>';
+    if (ui.reminder) {
+      h += '<div class="card"><strong>संदेश · Message</strong><textarea id="remText">' + esc(ui.reminder) + '</textarea>';
+      h += '<div class="row" style="margin-top:8px"><button class="btn" data-act="copyRem">कॉपी करें</button><a class="btn go" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent(ui.reminder) + '">WhatsApp</a></div></div>';
+    }
+    h += '<div class="card"><strong>पूरा हिसाब · Full history</strong><ul class="list">' + lines + '</ul></div>';
+    return h;
+  }
+
+  function summaryView() {
+    var s = summary();
+    var h = '<div class="card center"><div class="muted">आज की बिक्री · Today\'s sales</div><div class="big">' + fmt(s.sales) + '</div>';
+    h += '<div class="row" style="margin-top:8px"><div><div class="muted">नया उधार</div><div class="amt owe">' + fmt(s.credit) + '</div></div><div><div class="muted">नकद</div><div class="amt">' + fmt(s.cash) + '</div></div><div><div class="muted">जमा मिला</div><div class="amt clear">' + fmt(s.pay) + '</div></div><div><div class="muted">छूट दी</div><div class="amt">' + fmt(s.disc) + '</div></div></div>';
+    h += '<div class="row" style="margin-top:12px"><button class="btn go" data-act="speakSum">🔊 सुनें · Read aloud</button></div></div>';
+    h += '<div class="card"><strong>सबसे ज़्यादा बाकी · Owe the most</strong><ul class="list">' + (s.top.length ? s.top.map(function (x) {
+      return '<li class="cust" data-act="open" data-v="' + x.c.id + '"><strong>' + esc(x.c.name) + '</strong><span class="amt owe">' + fmt(x.b) + '</span></li>';
+    }).join('') : '<li>कोई बाकी नहीं</li>') + '</ul></div>';
+    return h;
+  }
+
+  function render() {
+    var app = document.getElementById('app');
+    var focusTyped = document.activeElement && document.activeElement.id === 'typedIn';
+    var keep = focusTyped ? document.activeElement.value : '';
+    var html = ui.screen === 'home' ? homeView() : ui.screen === 'ledger' ? ledgerView() : ui.screen === 'detail' ? detailView() : summaryView();
+    app.innerHTML = html;
+    var tabKey = ui.screen === 'detail' ? 'Ledger' : ui.screen.charAt(0).toUpperCase() + ui.screen.slice(1);
+    ['Home', 'Ledger', 'Summary'].forEach(function (k) { document.getElementById('tab' + k).classList.toggle('active', k === tabKey); });
+    if (focusTyped) { var i = document.getElementById('typedIn'); if (i) { i.value = keep; i.focus(); } }
+  }
+
+  // ---------- events ----------
+  document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-act]'); if (!el) return;
+    var act = el.getAttribute('data-act'), v = el.getAttribute('data-v');
+    if (act === 'mic') { ui.listening ? stopListening() : startListening(false); }
+    else if (act === 'goHome') go('home');
+    else if (act === 'goLedger') go('ledger');
+    else if (act === 'goSummary') go('summary');
+    else if (act === 'open') go('detail', v);
+    else if (act === 'speakBal') speakBalance(ui.selected);
+    else if (act === 'speakSum') speakSummary();
+    else if (act === 'disc') {
+      var dd = ui.pending && ui.pending.draft;
+      if (dd) {
+        var nv = Math.max(0, (dd.discount || 0) + Number(v));
+        if (dd.type !== 'payment') nv = Math.min(nv, Math.max(0, dd.amount - 1));
+        dd.discount = nv; render();
+      }
+    }
+    else if (act === 'setType') { if (ui.pending && ui.pending.draft) { ui.pending.draft.type = v; render(); } }
+    else if (act === 'yes') { if (ui.pending && ui.pending.kind === 'confirm') commit(ui.pending.draft); }
+    else if (act === 'no') { ui.pending = null; render(); say('ठीक है, रद्द किया।'); }
+    else if (act === 'who') pickWho(v);
+    else if (act === 'remind') {
+      var c = custById(ui.selected), b = balanceOf(ui.selected);
+      if (b <= 0) { toast('कुछ बाकी नहीं है'); return; }
+      ui.reminder = 'नमस्ते ' + c.name + ', आपके ' + fmt(b) + ' बाकी हैं। जब सुविधा हो, कृपया चुका दीजिए। धन्यवाद 🙏';
+      render();
+    }
+    else if (act === 'copyRem') {
+      var t = document.getElementById('remText').value;
+      if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { toast('कॉपी हो गया ✓'); }, function () { toast('कॉपी नहीं हुआ'); });
+      else { document.getElementById('remText').select(); document.execCommand('copy'); toast('कॉपी हो गया ✓'); }
+    }
+    else if (act === 'reset') {
+      if (confirm('डेमो डेटा वापस लाएँ? सारी नई एंट्री मिट जाएँगी।')) { data = seed(); save(); ui.pending = null; ui.heard = ''; render(); toast('रीसेट हो गया'); }
+    }
+  });
+  document.addEventListener('submit', function (ev) {
+    if (ev.target.id !== 'typedForm') return;
+    ev.preventDefault();
+    var inp = document.getElementById('typedIn'); var t = inp.value.trim();
+    if (!t) return;
+    inp.value = '';
+    handle(t);
+  });
+
+  if (window.speechSynthesis) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = function () {}; }
+  save();
+  render();
+})();
+</script>
+</body>
+</html>

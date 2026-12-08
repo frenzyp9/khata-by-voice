@@ -1,0 +1,159 @@
+// Run with: node test.js
+const assert = require('assert');
+const P = require('./parser.js');
+
+let passed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('ok   - ' + name); }
+  catch (e) { console.log('FAIL - ' + name + '\n       ' + e.message); process.exitCode = 1; }
+}
+
+test('Roman Hinglish credit entry', () => {
+  const r = P.parse('Sharma ji ko 2 kilo chawal, 120 rupaye, udhaar');
+  assert.strictEqual(r.intent, 'entry');
+  assert.strictEqual(r.name, 'Sharma Ji');
+  assert.strictEqual(r.qty, 2);
+  assert.strictEqual(r.unit, 'kg');
+  assert.strictEqual(r.item, 'chawal');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Devanagari credit entry', () => {
+  const r = P.parse('शर्मा जी को 2 किलो चावल 120 रुपये उधार');
+  assert.strictEqual(r.intent, 'entry');
+  assert.strictEqual(r.qty, 2);
+  assert.strictEqual(r.unit, 'kg');
+  assert.strictEqual(r.item, 'चावल');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Payment received', () => {
+  const r = P.parse('Sharma ji ne 50 rupaye diye');
+  assert.strictEqual(r.type, 'payment');
+  assert.strictEqual(r.amount, 50);
+});
+
+test('Number words: ek sau bees = 120, and "likh do" is not the number 2', () => {
+  const r = P.parse('Sharma ji ko chawal ek sau bees rupaye udhaar likh do');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.item, 'chawal');
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Number words: dedh sau = 150, amount without the word rupaye', () => {
+  const r = P.parse('Ramesh ko dedh sau ka atta udhaar');
+  assert.strictEqual(r.amount, 150);
+  assert.strictEqual(r.item, 'atta');
+});
+
+test('Devanagari number words', () => {
+  const r = P.parse('सुनीता दीदी को पचास रुपये उधार');
+  assert.strictEqual(r.amount, 50);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Missing amount is reported', () => {
+  const r = P.parse('Mohan ko 2 kilo cheeni udhaar');
+  assert.ok(r.missing.indexOf('amount') !== -1);
+  assert.strictEqual(r.qty, 2);
+});
+
+test('No marker means missing name', () => {
+  const r = P.parse('120 rupaye udhaar');
+  assert.ok(r.missing.indexOf('name') !== -1);
+});
+
+test('Balance question, Roman and Devanagari', () => {
+  const a = P.parse('Sharma ji ka kitna baaki hai');
+  assert.strictEqual(a.intent, 'balance');
+  assert.strictEqual(a.name, 'Sharma Ji');
+  const b = P.parse('शर्मा जी का कितना बाकी है');
+  assert.strictEqual(b.intent, 'balance');
+});
+
+test('Daily summary', () => {
+  assert.strictEqual(P.parse('aaj ka hisaab').intent, 'summary');
+  assert.strictEqual(P.parse('आज का हिसाब').intent, 'summary');
+});
+
+test('Yes / no', () => {
+  assert.strictEqual(P.parseYesNo('haan'), 'yes');
+  assert.strictEqual(P.parseYesNo('हाँ सही है'), 'yes');
+  assert.strictEqual(P.parseYesNo('nahi'), 'no');
+  assert.strictEqual(P.parseYesNo('सही नहीं'), 'no');
+  assert.strictEqual(P.parseYesNo('kuch bhi'), null);
+});
+
+test('Discount after the price (Roman)', () => {
+  const r = P.parse('Sharma ji ko 2 kilo chawal 120 rupaye 20 rupaye chhoot udhaar');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.discount, 20);
+  assert.strictEqual(r.type, 'credit');
+  assert.strictEqual(r.item, 'chawal');
+  assert.strictEqual(r.qty, 2);
+});
+
+test('"kam kar diye" is a discount, not a payment', () => {
+  const r = P.parse('Ramesh ko 120 rupaye ka saman 20 rupaye kam kar diye udhaar');
+  assert.strictEqual(r.type, 'credit');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.discount, 20);
+});
+
+test('"chhoot do" does not turn "do" into the number 2', () => {
+  const r = P.parse('Sharma ji ko 120 rupaye ka chawal 20 rupaye ki chhoot do udhaar');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.discount, 20);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Discount word first: "discount 30 rupaye"', () => {
+  const r = P.parse('Mohan ko tel 150 rupaye discount 30 rupaye cash');
+  assert.strictEqual(r.amount, 150);
+  assert.strictEqual(r.discount, 30);
+  assert.strictEqual(r.type, 'cash');
+});
+
+test('Devanagari discount', () => {
+  const r = P.parse('शर्मा जी को चावल 120 रुपये 20 रुपये छूट उधार');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.discount, 20);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Discount in number words: "bees rupaye kam"', () => {
+  const r = P.parse('Sunita didi ko atta ek sau pachaas rupaye bees rupaye kam udhaar');
+  assert.strictEqual(r.amount, 150);
+  assert.strictEqual(r.discount, 20);
+});
+
+test('Waiver on a payment: "maaf"', () => {
+  const r = P.parse('Sharma ji ne 90 rupaye diye 10 rupaye maaf');
+  assert.strictEqual(r.type, 'payment');
+  assert.strictEqual(r.amount, 90);
+  assert.strictEqual(r.discount, 10);
+});
+
+test('No discount means 0', () => {
+  assert.strictEqual(P.parse('Sharma ji ko 2 kilo chawal 120 rupaye udhaar').discount, 0);
+});
+
+test('Discount only, price missing, is reported', () => {
+  const r = P.parse('Mohan ko 20 rupaye chhoot udhaar');
+  assert.strictEqual(r.discount, 20);
+  assert.ok(r.missing.indexOf('amount') !== -1);
+});
+
+test('Names match across scripts and spellings', () => {
+  assert.strictEqual(P.skeleton('शर्मा'), P.skeleton('Sharma'));
+  assert.strictEqual(P.skeleton('Sharmaa'), P.skeleton('sharma'));
+  const customers = [{ id: 1, name: 'Sharma ji' }, { id: 2, name: 'Ramesh Kumar' }, { id: 3, name: 'Ramesh Yadav' }];
+  assert.strictEqual(P.matchCustomers(P.tokenize('शर्मा जी'), customers).exact[0].id, 1);
+  assert.strictEqual(P.matchCustomers(P.tokenize('ramesh'), customers).partial.length, 2);
+  assert.strictEqual(P.matchCustomers(P.tokenize('Ramesh Kumar'), customers).exact[0].id, 2);
+  assert.strictEqual(P.matchCustomers(P.tokenize('Geeta'), customers).exact.length, 0);
+});
+
+console.log('\n' + passed + ' passed');
