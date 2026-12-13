@@ -54,6 +54,23 @@
   var DISCOUNT_TAIL = ['kar', 'कर', 'karo', 'करो', 'do', 'दो', 'de', 'दे', 'diye', 'दिए', 'दिये', 'diya', 'दिया',
     'di', 'दी', 'dena', 'देना', 'gaya', 'गया', 'gayi', 'गयी', 'hai', 'है', 'kiya', 'किया', 'liya', 'लिया', 'lo', 'लो'];
 
+  // Final-price bargaining: "120 ka tha, 100 mein diya"
+  var WAS_WORDS = ['tha', 'था', 'thi', 'थी', 'the', 'थे'];
+  var FINAL_TAIL = DISCOUNT_TAIL.concat(['lagaya', 'लगाया', 'laga', 'लगा', 'mein', 'में', 'me', 'tak', 'तक', 'ka', 'का', 'ki', 'की']);
+  // Due dates: "shaniwar ko dega", "2 din mein dega", "agle hafte"
+  var DUE_CUES = ['dega', 'देगा', 'dungi', 'दूंगी', 'dunga', 'दूंगा', 'denge', 'देंगे', 'dene', 'देने', 'tak', 'तक', 'wapas', 'वापस', 'chukayega', 'चुकाएगा', 'lautayega', 'लौटाएगा'];
+  var DUE_PREFIX = ['agle', 'अगले', 'agli', 'अगली', 'next', 'is', 'इस'];
+  var DUE_SUFFIX = ['mein', 'में', 'me', 'baad', 'बाद', 'ko', 'को', 'tak', 'तक', 'ke', 'के'];
+  var DAY_WORDS = { kal: 1, 'कल': 1, parso: 2, 'परसों': 2, tomorrow: 1 };
+  var WEEKDAYS = { somwar: 1, somvar: 1, monday: 1, 'सोमवार': 1, mangalwar: 2, mangalvar: 2, tuesday: 2, 'मंगलवार': 2,
+    budhwar: 3, budhvar: 3, wednesday: 3, 'बुधवार': 3, guruwar: 4, guruvar: 4, veerwar: 4, virwar: 4, thursday: 4, 'गुरुवार': 4, 'वीरवार': 4, 'बृहस्पतिवार': 4,
+    shukrawar: 5, shukravar: 5, friday: 5, 'शुक्रवार': 5, shaniwar: 6, shanivar: 6, saturday: 6, 'शनिवार': 6,
+    raviwar: 0, ravivar: 0, itwar: 0, sunday: 0, 'रविवार': 0 };
+  // Voice corrections: "pichla entry delete karo", "pichla 50 nahi 60 tha"
+  var UNDO_WORDS = ['delete', 'hatao', 'हटाओ', 'hata', 'हटा', 'mitao', 'मिटाओ', 'mita', 'मिटा', 'undo', 'remove'];
+  var LAST_WORDS = ['pichla', 'पिछला', 'pichli', 'पिछली', 'last', 'aakhri', 'आखिरी', 'akhri'];
+  var FIX_WORDS = ['badlo', 'बदलो', 'change', 'sudharo', 'सुधारो'];
+
   function has(list, w) { return list.indexOf(w) !== -1; }
   function isOwn(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
 
@@ -201,6 +218,16 @@
       containsAny(tokens, CREDIT_WORDS.concat(['hisaab', 'हिसाब', 'balance', 'बैलेंस']));
     var asksSummary = containsAny(tokens, ['aaj', 'आज']) && containsAny(tokens, ['hisaab', 'हिसाब', 'summary', 'सारांश', 'bikri', 'बिक्री']);
 
+    if (containsAny(tokens, LAST_WORDS)) {
+      var oi = -1;
+      for (var oj = 0; oj < tokens.length; oj++) { if (has(OWNER_MARKERS, tokens[oj])) { oi = oj; break; } }
+      var who = oi > 0 ? tokens.slice(0, oi) : [];
+      var ns = findNumbers(tokens);
+      if (containsAny(tokens, UNDO_WORDS)) return { intent: 'undo', nameTokens: who, name: displayName(who) };
+      var saysNo = containsAny(tokens, ['nahi', 'nahin', 'नहीं', 'नही']);
+      if (saysNo && ns.length >= 2) return { intent: 'fix', nameTokens: who, name: displayName(who), newAmount: ns[1].value };
+      if (containsAny(tokens, FIX_WORDS) && ns.length >= 1) return { intent: 'fix', nameTokens: who, name: displayName(who), newAmount: ns[ns.length - 1].value };
+    }
     if (asksSummary) return { intent: 'summary' };
     if (asksBalance || (containsAny(tokens, ['hisaab', 'हिसाब']) && containsAny(tokens, OWNER_MARKERS) && !containsAny(tokens, ['aaj', 'आज']))) {
       var idx = -1;
@@ -250,6 +277,81 @@
     return { value: value, used: used };
   }
 
+  function numberEndingAt(rest, j) {
+    for (var s = j; s >= 0 && s >= j - 4; s--) {
+      var r = numberAt(rest, s);
+      if (r && r.next === j + 1) return { value: r.value, start: s };
+    }
+    return null;
+  }
+
+  // "120 ka tha, 100 mein diya" -> price 120, discount 20
+  function findFinalPrice(rest) {
+    for (var t = 0; t < rest.length; t++) {
+      if (!has(WAS_WORDS, rest[t])) continue;
+      var mark = [t], j = t - 1;
+      while (j >= 0 && (has(CONNECTORS, rest[j]) || has(RUPEE, rest[j]))) { mark.push(j); j--; }
+      if (j < 0) continue;
+      var A = numberEndingAt(rest, j);
+      if (!A) continue;
+      for (var q = A.start; q <= j; q++) mark.push(q);
+      var rb = numberAt(rest, t + 1);
+      if (!rb || rb.value >= A.value) continue;
+      for (var q2 = t + 1; q2 < rb.next; q2++) mark.push(q2);
+      var e = rb.next;
+      if (has(RUPEE, rest[e])) { mark.push(e); e++; }
+      while (e < rest.length && has(FINAL_TAIL, rest[e])) { mark.push(e); e++; }
+      var used = {}; mark.forEach(function (k) { used[k] = true; });
+      return { amount: A.value, discount: A.value - rb.value, used: used };
+    }
+    return null;
+  }
+
+  // "300 ka saman, 100 abhi diye, baaki udhaar" -> paid now: 100
+  function findPaid(rest, usedAlready) {
+    for (var p = 0; p < rest.length; p++) {
+      if (usedAlready[p] || !has(PAYMENT_WORDS, rest[p])) continue;
+      var j = p - 1, mark = [p];
+      while (j >= 0 && (rest[j] === 'abhi' || rest[j] === 'अभी' || has(RUPEE, rest[j]))) { mark.push(j); j--; }
+      if (j < 0) continue;
+      var n = numberEndingAt(rest, j);
+      if (!n) continue;
+      for (var q = n.start; q <= j; q++) mark.push(q);
+      var used = {}; mark.forEach(function (k) { used[k] = true; });
+      return { value: n.value, used: used };
+    }
+    return null;
+  }
+
+  function findDue(rest, usedAlready) {
+    var days = null, mark = [];
+    var cue = rest.some(function (w, i) { return !usedAlready[i] && has(DUE_CUES, w); });
+    for (var i = 0; i < rest.length && days === null; i++) {
+      if (usedAlready[i]) continue;
+      var w = rest[i];
+      if (isOwn(DAY_WORDS, w) && cue) { days = DAY_WORDS[w]; mark.push(i); }
+      else if (isOwn(WEEKDAYS, w) && cue) {
+        var today = new Date().getDay();
+        days = ((WEEKDAYS[w] - today + 7) % 7) || 7; mark.push(i);
+      } else if (has(['din', 'दिन', 'days', 'day'], w) && i > 0) {
+        var n = numberEndingAt(rest, i - 1);
+        if (n && (cue || has(DUE_SUFFIX, rest[i + 1]))) { days = n.value; mark.push(i); for (var q = n.start; q < i; q++) mark.push(q); }
+      } else if (has(['hafte', 'हफ्ते', 'hafta', 'हफ्ता', 'week'], w) && (cue || has(DUE_SUFFIX, rest[i + 1]) || has(DUE_PREFIX, rest[i - 1]))) {
+        var wn = i > 0 ? numberEndingAt(rest, i - 1) : null;
+        days = 7 * (wn ? wn.value : 1); mark.push(i); if (wn) for (var q2 = wn.start; q2 < i; q2++) mark.push(q2);
+      } else if (has(['mahine', 'महीने', 'mahina', 'महीना', 'month'], w) && (cue || has(DUE_SUFFIX, rest[i + 1]) || has(DUE_PREFIX, rest[i - 1]))) {
+        days = 30; mark.push(i);
+      }
+    }
+    if (days === null) return null;
+    var used = {}; mark.forEach(function (k) { used[k] = true; });
+    var first = Math.min.apply(null, mark), last = Math.max.apply(null, mark);
+    if (first > 0 && has(DUE_PREFIX, rest[first - 1])) used[first - 1] = true;
+    for (var k = last + 1; k < rest.length && has(DUE_SUFFIX, rest[k]); k++) used[k] = true;
+    rest.forEach(function (w2, k2) { if (has(DUE_CUES, w2)) used[k2] = true; });
+    return { days: days, used: used };
+  }
+
   function parseEntry(tokens) {
     var marker = -1;
     for (var i = 1; i < tokens.length; i++) { if (has(NAME_MARKERS, tokens[i])) { marker = i; break; } }
@@ -257,7 +359,21 @@
     var markerWord = marker > 0 ? tokens[marker] : null;
     var rest = marker > 0 ? tokens.slice(marker + 1) : tokens.slice();
 
-    var disc = findDiscount(rest);
+    var fp = findFinalPrice(rest);
+    var disc = fp ? { value: fp.discount, used: fp.used } : findDiscount(rest);
+    var isKo = markerWord === 'ko' || markerWord === 'को';
+    var paid = 0;
+    if (isKo) {
+      var pd = findPaid(rest, disc.used);
+      if (pd) {
+        var merged = {}; Object.keys(disc.used).forEach(function (k) { merged[k] = true; });
+        Object.keys(pd.used).forEach(function (k) { merged[k] = true; });
+        var leftover = findNumbers(rest.map(function (w, i) { return merged[i] ? '_' : w; })).filter(function (n) { return !isOwn(UNITS, rest[n.end]); });
+        if (leftover.length) { paid = pd.value; disc = { value: disc.value, used: merged }; }
+      }
+    }
+    var due = findDue(rest, disc.used);
+    if (due) { var m2 = {}; Object.keys(disc.used).forEach(function (k) { m2[k] = true; }); Object.keys(due.used).forEach(function (k) { m2[k] = true; }); disc = { value: disc.value, used: m2 }; }
     var work = rest.map(function (w, i) { return disc.used[i] ? '_' : w; });
     var nums = findNumbers(work);
     var consumed = {};
@@ -282,23 +398,38 @@
       var plains = nums.filter(function (n) { return !n.unit; });
       if (plains.length) amount = plains[plains.length - 1].value;
     }
-    var unitNum = nums.filter(function (n) { return n.unit; })[0];
-    if (unitNum) { qty = unitNum.value; unit = unitNum.unit; }
+    if (fp) amount = fp.amount;
 
     // words inside the discount phrase ("kam kar diye") must not count as payment words
     var free = rest.filter(function (w, i) { return !disc.used[i]; });
     var type = 'cash';
-    if (markerWord === 'ne' || markerWord === 'ने' || containsAny(free, PAYMENT_WORDS)) type = 'payment';
+    if (paid) type = 'credit';
+    else if (markerWord === 'ne' || markerWord === 'ने' || containsAny(free, PAYMENT_WORDS)) type = 'payment';
     else if (containsAny(free, CREDIT_WORDS)) type = 'credit';
     else if (containsAny(free, CASH_WORDS)) type = 'cash';
 
-    var itemWords = [];
+    // items: every "<number> <unit>" starts a new item ("2 kilo chawal 1 litre tel")
+    var items = [], cur = null;
+    function flush() {
+      if (cur && (cur.words.length || cur.qty !== null)) {
+        if (!cur.words.length && items.length && items[items.length - 1].qty === null) {
+          items[items.length - 1].qty = cur.qty; items[items.length - 1].unit = cur.unit;
+        } else items.push({ qty: cur.qty, unit: cur.unit, item: cur.words.join(' ') });
+      }
+      cur = null;
+    }
+    var starts = {};
+    nums.forEach(function (n) { if (n.unit) starts[n.start] = n; });
     rest.forEach(function (w, idx) {
+      if (starts[idx]) { flush(); cur = { qty: starts[idx].value, unit: starts[idx].unit, words: [] }; return; }
       if (consumed[idx]) return;
       if (has(RUPEE, w) || has(CREDIT_WORDS, w) || has(PAYMENT_WORDS, w) || has(CASH_WORDS, w) || has(FILLERS, w)) return;
       if (isOwn(UNITS, w)) return;
-      itemWords.push(w);
+      if (!cur) cur = { qty: null, unit: null, words: [] };
+      cur.words.push(w);
     });
+    flush();
+    if (items.length) { qty = items[0].qty; unit = items[0].unit; }
 
     var missing = [];
     if (!nameTokens.length) missing.push('name');
@@ -308,11 +439,14 @@
       intent: 'entry',
       nameTokens: nameTokens,
       name: displayName(nameTokens),
-      item: itemWords.join(' '),
+      item: items.map(function (it) { return it.item; }).filter(Boolean).join(', '),
+      items: items,
       qty: qty,
       unit: unit,
       amount: amount,
       discount: disc.value || 0,
+      paid: paid,
+      dueDays: due ? due.days : null,
       type: type,
       missing: missing
     };

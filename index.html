@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d6b3f">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>Khata by Voice | खाता बाय वॉइस</title>
 <style>
   :root {
@@ -12,7 +16,18 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, "Noto Sans Devanagari", "Segoe UI", sans-serif; font-size: 18px; padding-bottom: 92px; }
   header { background: var(--green); color: #fff; padding: 14px 18px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   header h1 { margin: 0; font-size: 22px; }
+  .gear { background: rgba(255,255,255,.18); border: 2px solid #fff; color: #fff; border-radius: 12px; font-size: 22px; min-width: 48px; min-height: 48px; cursor: pointer; }
+  body.locked nav.tabs, body.locked .gear { display: none; }
+  .strike { text-decoration: line-through; opacity: .55; }
+  .nudge { background: #fff3c4; border: 2px solid var(--amber); border-radius: 14px; padding: 10px 14px; margin: 12px 0; font-size: 16px; }
+  .field { display: block; width: 100%; font: inherit; padding: 10px; border: 2px solid var(--ink); border-radius: 12px; margin: 4px 0 10px; }
+  .badge { display: inline-block; font-size: 13px; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: #ffe0dd; color: var(--red); }
+  table.rec { width: 100%; border-collapse: collapse; font-size: 15px; }
+  table.rec th, table.rec td { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: left; vertical-align: top; }
+  table.rec td.n, table.rec th.n { text-align: right; white-space: nowrap; }
+  @media print { header, nav.tabs, .noprint, .toast, form.typed { display: none !important; } body { padding: 0; background: #fff; } .card { border: 0; } }
   header p { margin: 2px 0 0; font-size: 14px; opacity: .9; }
   main { max-width: 640px; margin: 0 auto; padding: 16px; }
   .card { background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 16px; margin: 14px 0; }
@@ -63,14 +78,16 @@
 </head>
 <body>
 <header>
-  <h1>खाता बाय वॉइस · Khata by Voice</h1>
-  <p>बोलिए, खाता अपने आप लिखा जाएगा · Speak, and the ledger writes itself</p>
+  <div><h1>खाता बाय वॉइस · Khata by Voice</h1>
+  <p>बोलिए, खाता अपने आप लिखा जाएगा · Speak, and the ledger writes itself</p></div>
+  <button class="gear" data-act="goSettings" aria-label="Settings · सेटिंग">⚙️</button>
 </header>
 <main id="app"></main>
 <nav class="tabs">
   <button data-act="goHome" id="tabHome">होम<span>Home</span></button>
   <button data-act="goLedger" id="tabLedger">खाता<span>Ledger</span></button>
   <button data-act="goSummary" id="tabSummary">आज का हिसाब<span>Summary</span></button>
+  <button data-act="goRecover" id="tabRecover">वसूली<span>Recover</span></button>
 </nav>
 <div id="toast" class="toast" style="display:none"></div>
 
@@ -96,6 +113,7 @@
     ];
     function e(c, type, item, amount, daysAgo, hour, disc) {
       var d = new Date(now - daysAgo * DAY); d.setHours(hour || 11, 0, 0, 0);
+      if (d.getTime() > now) d.setTime(now - (24 - (hour || 11)) * 60000);   // demo entries must not be in the future
       return { id: uid('e'), cid: c, type: type, item: item, qty: null, unit: null, amount: amount, discount: disc || 0, ts: d.getTime() };
     }
     var es = [
@@ -103,22 +121,29 @@
       e('c2', 'credit', 'राशन', 220, 6), e('c2', 'payment', '', 100, 2), e('c2', 'credit', 'तेल', 90, 0, 9, 10),
       e('c3', 'credit', 'दूध', 75, 3),
       e('c4', 'credit', 'आटा', 150, 7), e('c4', 'credit', 'तेल', 60, 1), e('c4', 'payment', '', 50, 0, 10),
-      e('c5', 'credit', 'चावल', 180, 8), e('c5', 'cash', 'बिस्कुट', 85, 0, 12, 5),
+      e('c5', 'credit', 'चावल', 180, 35), e('c5', 'cash', 'बिस्कुट', 85, 0, 12, 5),
       e('c1', 'cash', 'चाय पत्ती', 60, 0, 13)
     ];
-    return { customers: cs, entries: es };
+    es[2].due = now - 1 * DAY;        // demo: an overdue promise
+    es[7].due = now + 3 * DAY;
+    return { customers: cs, entries: es, log: [], settings: { shop: '', pinHash: '', lastBackup: 0, nudgeAt: 0 } };
+  }
+  function fix(d) {
+    d.log = d.log || [];
+    d.settings = Object.assign({ shop: '', pinHash: '', lastBackup: 0, nudgeAt: 0 }, d.settings || {});
+    return d;
   }
   function load() {
     try {
       var raw = localStorage.getItem(KEY);
-      if (raw) { var d = JSON.parse(raw); if (d && d.customers && d.entries) return d; }
+      if (raw) { var d = JSON.parse(raw); if (d && d.customers && d.entries) return fix(d); }
     } catch (e) {}
     return seed();
   }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
   var data = load();
 
-  var ui = { screen: 'home', selected: null, heard: '', listening: false, pending: null, msg: '', reminder: null, silentTries: 0, idle: 0, typing: false };
+  var ui = { screen: 'home', selected: null, heard: '', listening: false, pending: null, msg: '', reminder: null, silentTries: 0, idle: 0, typing: false, editing: null, sort: 'amount', unlocked: false };
 
   // ---------- helpers ----------
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -126,6 +151,7 @@
   function custById(id) { return data.customers.filter(function (c) { return c.id === id; })[0]; }
   // A discount lowers what a credit/cash sale is worth. On a payment it is an amount the shopkeeper waived ("maaf").
   function effect(e) {
+    if (e.del) return 0;
     var d = e.discount || 0;
     return e.type === 'credit' ? e.amount - d : e.type === 'payment' ? -(e.amount + d) : 0;
   }
@@ -133,6 +159,26 @@
   function balanceOf(cid) {
     return data.entries.reduce(function (s, e) { return e.cid === cid ? s + effect(e) : s; }, 0);
   }
+  function liveEntries() { return data.entries.filter(function (e) { return !e.del; }); }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function logChange(action, en, before) {
+    var c = custById(en.cid);
+    data.log.push({ id: uid('l'), ts: Date.now(), action: action, eid: en.id, cname: c ? c.name : '?', before: before, after: clone(en) });
+    if (data.log.length > 300) data.log = data.log.slice(-300);
+  }
+  function itemText(e) { return (e.qty ? e.qty + ' ' + (UNIT_HI[e.unit] || '') + ' ' : '') + (e.item || ''); }
+  function dayStart(ts) { var d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); }
+  function dueFromDays(n) { return dayStart(Date.now()) + n * DAY + (DAY - 1); }
+  function dateOnly(ts) { return new Date(ts).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }); }
+  function isoDate(ts) { var d = new Date(ts), m = d.getMonth() + 1, dd = d.getDate(); return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd; }
+  function hashPin(pin) {   // tiny deterministic hash (cyrb53). A deterrent for casual snooping, not encryption.
+    var str = 'khata:' + pin, h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (var i = 0; i < str.length; i++) { var ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  function locked() { return !!(data.settings.pinHash && !ui.unlocked); }
   function isToday(ts) { return new Date(ts).toDateString() === new Date().toDateString(); }
   function dateStr(ts) {
     var d = new Date(ts);
@@ -174,7 +220,7 @@
   function relisten(ms) { setTimeout(function () { if (handsFree() && !ui.listening) startListening(true); }, ms || 250); }
 
   function startListening(auto) {
-    if (ui.typing) return;
+    if (ui.typing || locked()) return;
     if (!SR) {
       ui.msg = 'यह ब्राउज़र आवाज़ नहीं सुन सकता। Chrome में खोलिए, या नीचे लिखिए। · This browser can’t hear you. Open in Chrome, or type below.';
       render(); return;
@@ -239,6 +285,7 @@
     if (p.intent === 'empty') { render(); return; }
     if (p.intent === 'summary') { go('summary'); speakSummary(); return; }
     if (p.intent === 'balance') { return doBalance(p.nameTokens); }
+    if (p.intent === 'undo' || p.intent === 'fix') { return doCorrection(p); }
     return startEntry(p);
   }
 
@@ -252,7 +299,10 @@
   }
 
   function startEntry(p) {
-    var draft = { nameTokens: p.nameTokens, name: p.name, item: p.item, qty: p.qty, unit: p.unit, amount: p.amount, discount: p.discount || 0, type: p.type, cid: null, isNew: false };
+    var multi = p.items && p.items.length > 1;
+    var itemStr = multi ? p.items.map(function (it) { return ((it.qty ? it.qty + ' ' + (UNIT_HI[it.unit] || '') + ' ' : '') + it.item).trim(); }).join(', ') : p.item;
+    var draft = { nameTokens: p.nameTokens, name: p.name, item: itemStr, qty: multi ? null : p.qty, unit: multi ? null : p.unit, amount: p.amount, discount: p.discount || 0,
+      paid: p.paid || 0, due: p.dueDays != null ? dueFromDays(p.dueDays) : null, type: p.type, cid: null, isNew: false };
     if (!p.nameTokens.length) {
       ui.pending = { kind: 'name', draft: draft }; render();
       return ask('किसके नाम पर लिखूँ?');
@@ -281,6 +331,8 @@
     if (d.qty) parts.push(d.qty + ' ' + (UNIT_HI[d.unit] || '') + (d.item ? ' ' + d.item + ',' : ','));
     else if (d.item) parts.push(d.item + ',');
     parts.push(d.amount + ' रुपये,');
+    if (d.type === 'credit' && d.paid) parts.push('अभी ' + d.paid + ' रुपये दिए, बाकी उधार,');
+    if (d.type === 'credit' && d.due) parts.push(dateOnly(d.due) + ' तक देंगे,');
     if (d.discount) parts.push(d.type === 'payment' ? d.discount + ' रुपये माफ़,' : d.discount + ' रुपये की छूट, यानी ' + (d.amount - d.discount) + ' रुपये,');
     parts.push(TYPE_HI[d.type] + '।');
     return parts.join(' ');
@@ -308,7 +360,12 @@
       var c = { id: uid('c'), name: draft.name };
       data.customers.push(c); cid = c.id;
     }
-    data.entries.push({ id: uid('e'), cid: cid, type: draft.type, item: draft.item || '', qty: draft.qty, unit: draft.unit, amount: Number(draft.amount), discount: Number(draft.discount || 0), ts: Date.now() });
+    var nowTs = Date.now();
+    var mainId = uid('e');
+    data.entries.push({ id: mainId, cid: cid, type: draft.type, item: draft.item || '', qty: draft.qty, unit: draft.unit, amount: Number(draft.amount), discount: Number(draft.discount || 0), due: draft.type === 'credit' && draft.due ? draft.due : null, ts: nowTs });
+    if (draft.type === 'credit' && draft.paid > 0) {
+      data.entries.push({ id: uid('e'), cid: cid, type: 'payment', item: '', qty: null, unit: null, amount: Number(draft.paid), discount: 0, partOf: mainId, ts: nowTs + 1 });
+    }
     save();
     ui.pending = null;
     var bal = balanceOf(cid);
@@ -330,6 +387,12 @@
       if (yn === 'no') { ui.pending = null; render(); return say('ठीक है, रद्द किया। दोबारा बोलिए।'); }
       render(); return ask('हाँ या नहीं बोलिए। छूट बदलनी हो तो बोलिए: तीस रुपये छूट।');
     }
+    if (pd.kind === 'undo') {
+      var yn2 = P.parseYesNo(text);
+      if (yn2 === 'yes') return applyCorrection(pd);
+      if (yn2 === 'no') { ui.pending = null; render(); return say('ठीक है, कुछ नहीं बदला।'); }
+      render(); return ask('हाँ या नहीं बोलिए।');
+    }
     if (pd.kind === 'amount') {
       var n = P.parseAmountOnly(text);
       if (n == null) { render(); return ask('रकम समझ नहीं आई। कितने रुपये?'); }
@@ -346,6 +409,33 @@
       if (!pick) { render(); return ask('समझ नहीं आया। बटन दबाइए।'); }
       return pickWho(pick.id);
     }
+  }
+
+  function doCorrection(p) {
+    var cid = null;
+    if (p.nameTokens.length) {
+      var r = resolveCustomer(p.nameTokens);
+      if (r.cust) cid = r.cust.id;
+      else { ui.msg = 'ग्राहक साफ़ नहीं मिला, पूरा नाम बोलिए · Customer unclear, say the full name'; render(); return say('ग्राहक साफ़ नहीं मिला। पूरा नाम बोलिए।'); }
+    }
+    var list = liveEntries().filter(function (e) { return !e.partOf && (!cid || e.cid === cid); }).sort(function (a, b) { return b.ts - a.ts; });
+    if (!list.length) { ui.msg = 'कोई एंट्री नहीं मिली · No entry found'; render(); return say('कोई एंट्री नहीं मिली।'); }
+    var en = list[0], c = custById(en.cid), mode = p.intent === 'fix' ? 'fix' : 'delete';
+    ui.pending = { kind: 'undo', entry: en, mode: mode, newAmount: p.newAmount }; render();
+    var base = c.name + ' का पिछला: ' + (itemText(en) ? itemText(en) + ', ' : '') + en.amount + ' रुपये। ';
+    ask(base + (mode === 'delete' ? 'इसे हटा दूँ?' : en.amount + ' की जगह ' + p.newAmount + ' कर दूँ?'));
+  }
+  // deleting a sale also removes the part-payment that was recorded with it
+  function removeEntry(en) {
+    var b = clone(en); en.del = true; logChange('delete', en, b);
+    data.entries.filter(function (x) { return x.partOf === en.id && !x.del; }).forEach(function (x) { var bx = clone(x); x.del = true; logChange('delete', x, bx); });
+  }
+  function applyCorrection(pd) {
+    var en = pd.entry, before = clone(en);
+    if (pd.mode === 'delete') { removeEntry(en); }
+    else { en.amount = pd.newAmount; if (en.type !== 'payment') en.discount = Math.min(en.discount || 0, en.amount); logChange('edit', en, before); }
+    save(); ui.pending = null; render(); toast('हो गया · Done ✓');
+    say('ठीक है, हो गया। ' + custById(en.cid).name + ' का कुल बाकी ' + balanceOf(en.cid) + ' रुपये।');
   }
 
   function pickWho(cid) {
@@ -377,7 +467,7 @@
 
   // ---------- summary ----------
   function summary() {
-    var t = data.entries.filter(function (e) { return isToday(e.ts); });
+    var t = liveEntries().filter(function (e) { return isToday(e.ts); });
     var sum = function (type) { return t.filter(function (e) { return e.type === type; }).reduce(function (s, e) { return s + netOf(e); }, 0); };
     var credit = sum('credit'), cash = sum('cash'), pay = sum('payment');
     var disc = t.reduce(function (s, e) { return s + (e.discount || 0); }, 0);
@@ -393,7 +483,7 @@
   }
 
   // ---------- navigation ----------
-  function go(screen, id) { ui.screen = screen; ui.selected = id || null; ui.reminder = null; render(); window.scrollTo(0, 0); }
+  function go(screen, id) { ui.screen = screen; ui.selected = id || null; ui.reminder = null; ui.editing = null; ui.msg = ''; render(); window.scrollTo(0, 0); }
 
   // ---------- views ----------
   function entryLine(e) {
@@ -403,7 +493,8 @@
   }
 
   function homeView() {
-    var h = '<div class="card center">';
+    var h = ui.pending ? '' : nudgeHtml();
+    h += '<div class="card center">';
     h += '<div class="muted">ऐसे बोलिए · Try saying</div>';
     h += '<div class="chip">शर्मा जी को 2 किलो चावल, 120 रुपये, उधार<small>Sharma ji, 2 kg rice, ₹120, on credit</small></div><br>';
     h += '<div class="chip">रमेश को तेल 120 रुपये, 20 रुपये छूट, उधार<small>Ramesh, oil ₹120, ₹20 discount, on credit</small></div><br>';
@@ -415,7 +506,7 @@
     h += pendingView();
     h += '<form class="typed" id="typedForm"><input id="typedIn" autocomplete="off" placeholder="यहाँ लिखें · Type here"><button class="btn go" type="submit">भेजें · Send</button></form>';
     h += '<div class="card"><strong>हाल की एंट्री · Recent</strong><ul class="list">';
-    var recent = data.entries.slice().sort(function (a, b) { return b.ts - a.ts; }).slice(0, 5);
+    var recent = liveEntries().sort(function (a, b) { return b.ts - a.ts; }).slice(0, 5);
     h += recent.map(entryLine).join('') + '</ul></div>';
     h += '<div class="footer"><button class="link" data-act="reset">डेमो डेटा रीसेट · Reset demo data</button></div>';
     return h;
@@ -436,6 +527,8 @@
         return '<button class="btn sm" data-act="discSet" data-v="' + n + '">₹' + n + '</button>';
       }).join('') + '<button class="btn sm" data-act="discSet" data-v="0">✕ 0</button></div>';
       h += '<div class="muted" id="discTotal" style="margin-top:6px">' + totalText(d) + '</div>';
+      if (d.type === 'credit' && d.paid > 0) h += '<div class="muted">अभी दिए · Paid now ' + fmt(d.paid) + ' → बाकी उधार · On credit ' + fmt(d.amount - (d.discount || 0) - d.paid) + ' <button class="link" data-act="paidClear">✕</button></div>';
+      if (d.type === 'credit') h += '<div class="disc"><label for="dueIn">देने की तारीख · Due date</label><input id="dueIn" type="date" value="' + (d.due ? isoDate(d.due) : '') + '"></div>';
       h += '<div class="row" style="margin:10px 0">';
       ['credit', 'cash', 'payment'].forEach(function (t) {
         h += '<button class="btn ' + (d.type === t ? 'sel' : '') + '" data-act="setType" data-v="' + t + '">' + TYPE_LBL[t] + '</button>';
@@ -446,6 +539,16 @@
         : '🎤 बोलने के लिए दबाइए · Tap to speak (haan / nahi)') + '</div>';
       h += '<div class="muted" style="margin-top:6px">छूट बोलकर भी बदल सकते हैं: “तीस रुपये छूट” · You can also say the discount: “30 rupaye chhoot”</div></div>';
       return h;
+    }
+    if (pd.kind === 'undo') {
+      var en = pd.entry, cu = custById(en.cid);
+      var u = '<div class="card"><strong>' + (pd.mode === 'delete' ? 'यह एंट्री हटाएँ? · Delete this entry?' : 'रकम सुधारें? · Fix the amount?') + '</strong>';
+      u += '<div class="big">' + esc(cu ? cu.name : '?') + '</div><div>' + esc(itemText(en) || '—') + ' · ' + TYPE_LBL[en.type] + ' · ' + dateStr(en.ts) + '</div>';
+      u += '<div class="big">' + (pd.mode === 'delete' ? fmt(en.amount) : fmt(en.amount) + ' → ' + fmt(pd.newAmount)) + '</div>';
+      u += '<div class="muted">बदलाव का इतिहास रखा जाता है · The change is kept in the history</div>';
+      u += '<div class="row" style="margin-top:10px"><button class="btn go" data-act="yes">हाँ · Yes ✓</button><button class="btn no" data-act="no">नहीं · No ✗</button></div>';
+      u += '<div class="listenbar ' + (ui.listening ? 'on' : '') + '" data-act="mic" role="button" style="cursor:pointer">' + (ui.listening ? '🎤 सुन रहा हूँ — “हाँ” या “नहीं” · Listening' : '🎤 बोलने के लिए दबाइए · Tap to speak') + '</div></div>';
+      return u;
     }
     if (pd.kind === 'who') {
       return '<div class="ask">कौन से? · Which one?</div><div class="row" style="margin:10px 0">' +
@@ -466,6 +569,32 @@
     return h;
   }
 
+  function waText(c, b) {
+    var shop = data.settings.shop || '';
+    return 'नमस्ते ' + c.name + ', ' + (shop ? shop + ' की ओर से: ' : '') + 'आपके ' + fmt(b) + ' बाकी हैं। जब सुविधा हो, कृपया चुका दीजिए। धन्यवाद 🙏\nHello ' + c.name + ', ' + (shop ? 'from ' + shop + ': ' : '') + fmt(b) + ' is pending. Please pay when convenient. Thank you 🙏';
+  }
+  function waLink(c, text) {
+    var ph = String(c.phone || '').replace(/\D/g, '');
+    if (ph.length === 10) ph = '91' + ph;
+    return 'https://wa.me/' + (ph.length >= 11 ? ph : '') + '?text=' + encodeURIComponent(text);
+  }
+
+  function editCard(e) {
+    var c = custById(e.cid);
+    var h = '<div class="card" style="border-color:var(--blue)"><strong>एंट्री बदलें · Edit entry</strong> <span class="muted">' + esc(c ? c.name : '') + ' · ' + dateStr(e.ts) + '</span>';
+    h += '<label>प्रकार · Type</label><select id="edType" class="field">' + ['credit', 'cash', 'payment'].map(function (t) {
+      return '<option value="' + t + '"' + (e.type === t ? ' selected' : '') + '>' + TYPE_LBL[t] + '</option>';
+    }).join('') + '</select>';
+    h += '<label>रकम · Amount (₹)</label><input id="edAmt" class="field" type="number" inputmode="numeric" min="1" value="' + e.amount + '">';
+    h += '<label>छूट / माफ़ · Discount / waived (₹)</label><input id="edDisc" class="field" type="number" inputmode="numeric" min="0" value="' + (e.discount || 0) + '">';
+    h += '<label>सामान · Item</label><input id="edItem" class="field" value="' + esc(itemText(e)) + '">';
+    h += '<label>देने की तारीख · Due date</label><input id="edDue" class="field" type="date" value="' + (e.due ? isoDate(e.due) : '') + '">';
+    h += '<div class="muted">हर बदलाव इतिहास में दर्ज होता है · Every change is saved in the history</div>';
+    h += '<div class="row" style="margin-top:10px"><button class="btn go" data-act="saveEdit">सहेजें · Save</button><button class="btn" data-act="cancelEdit">रद्द · Cancel</button>';
+    h += e.del ? '<button class="btn" data-act="restoreEntry">↩︎ वापस लाएँ · Restore</button>' : '<button class="btn no" data-act="delEntry">🗑 हटाएँ · Delete</button>';
+    return h + '</div></div>';
+  }
+
   function detailView() {
     var c = custById(ui.selected); if (!c) return ledgerView();
     var bal = balanceOf(c.id);
@@ -473,18 +602,135 @@
     var run = 0;
     var lines = es.map(function (e) {
       run += effect(e);
-      var what = (e.qty ? e.qty + ' ' + (UNIT_HI[e.unit] || '') + ' ' : '') + (e.item || '');
-      return '<li><div><span class="tag ' + e.type + '">' + TYPE_LBL[e.type] + '</span> ' + esc(what) + '<br><span class="muted">' + dateStr(e.ts) + '</span></div><div class="amt">' + (e.type === 'payment' ? '−' : e.type === 'credit' ? '+' : '') + fmt(netOf(e)) + (e.discount ? '<br><span class="muted">' + (e.type === 'payment' ? 'माफ़ · Waived ' + fmt(e.discount) : fmt(e.amount) + ' − ' + fmt(e.discount) + ' छूट · discount') + '</span>' : '') + '<br><span class="muted">बाकी · Due ' + fmt(run) + '</span></div></li>';
+      var cls = e.del ? ' strike' : '';
+      var amtHtml = (e.type === 'payment' ? '−' : e.type === 'credit' ? '+' : '') + fmt(netOf(e)) +
+        (e.discount ? '<br><span class="muted">' + (e.type === 'payment' ? 'माफ़ · Waived ' + fmt(e.discount) : fmt(e.amount) + ' − ' + fmt(e.discount) + ' छूट · discount') + '</span>' : '');
+      return '<li class="cust" data-act="editEntry" data-v="' + e.id + '"><div><span class="' + cls + '"><span class="tag ' + e.type + '">' + TYPE_LBL[e.type] + '</span> ' + esc(itemText(e)) + '</span>' +
+        (e.del ? ' <span class="badge">हटाया · Deleted</span>' : '') + '<br><span class="muted">' + dateStr(e.ts) + (e.due && e.type === 'credit' && !e.del ? ' · देय · Due ' + dateOnly(e.due) : '') + '</span></div>' +
+        '<div class="amt"><span class="' + cls + '">' + amtHtml + '</span>' + (e.del ? '' : '<br><span class="muted">बाकी · Due ' + fmt(run) + '</span>') + '</div></li>';
     }).reverse().join('');
     var h = '<button class="link" data-act="goLedger">← वापस · Back</button>';
+    if (ui.editing) { var ed = data.entries.filter(function (e) { return e.id === ui.editing; })[0]; if (ed) h += editCard(ed); }
     h += '<div class="card center"><div class="big">' + esc(c.name) + '</div><div class="muted">कुल बाकी · Balance</div><div class="big ' + (bal > 0 ? 'owe' : 'clear') + '">' + fmt(bal) + '</div>';
-    h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="speakBal">🔊 सुनें · Listen</button><button class="btn go" data-act="remind">📩 याद दिलाएँ · Remind</button></div></div>';
+    h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="speakBal">🔊 सुनें · Listen</button><button class="btn go" data-act="remind">📩 याद दिलाएँ · Remind</button><button class="btn" data-act="receipt">🧾 रसीद · Receipt</button></div>';
+    h += '<div class="disc" style="margin-top:12px"><label for="phoneIn">📞 फ़ोन · Phone</label><input id="phoneIn" class="field" style="width:170px;margin:0" type="tel" inputmode="tel" placeholder="98XXXXXXXX" value="' + esc(c.phone || '') + '"><button class="btn sm" data-act="savePhone" style="flex:0 0 auto">सहेजें · Save</button></div></div>';
     if (ui.reminder) {
       h += '<div class="card"><strong>संदेश · Message</strong><textarea id="remText">' + esc(ui.reminder) + '</textarea>';
-      h += '<div class="row" style="margin-top:8px"><button class="btn" data-act="copyRem">कॉपी करें · Copy</button><a class="btn go" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent(ui.reminder) + '">WhatsApp</a></div></div>';
+      h += '<div class="row" style="margin-top:8px"><button class="btn" data-act="copyRem">कॉपी करें · Copy</button><a class="btn go" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="' + waLink(c, ui.reminder) + '">WhatsApp' + (c.phone ? '' : ' (नंबर नहीं · no number)') + '</a></div></div>';
     }
-    h += '<div class="card"><strong>पूरा हिसाब · Full history</strong><ul class="list">' + lines + '</ul></div>';
+    h += '<div class="card"><strong>पूरा हिसाब · Full history</strong><div class="muted">किसी एंट्री पर दबाकर बदलें या हटाएँ · Tap an entry to edit or delete</div><ul class="list">' + lines + '</ul></div>';
     return h;
+  }
+
+  // oldest unpaid credit (payments settle the oldest credit first) and the earliest promised date among unpaid credits
+  function dueInfo(cid) {
+    var es = liveEntries().filter(function (e) { return e.cid === cid; }).sort(function (a, b) { return a.ts - b.ts; });
+    var pay = es.filter(function (e) { return e.type === 'payment'; }).reduce(function (s, e) { return s + e.amount + (e.discount || 0); }, 0);
+    var since = null, due = null;
+    es.filter(function (e) { return e.type === 'credit'; }).forEach(function (e) {
+      var net = netOf(e);
+      if (pay >= net) { pay -= net; return; }
+      pay = 0;
+      if (since === null) since = e.ts;
+      if (e.due && (due === null || e.due < due)) due = e.due;
+    });
+    return { since: since, due: due };
+  }
+  function recoverRows() {
+    return data.customers.map(function (c) {
+      var b = balanceOf(c.id); if (b <= 0) return null;
+      var inf = dueInfo(c.id);
+      return { c: c, b: b, since: inf.since, due: inf.due, age: inf.since ? Math.floor((Date.now() - inf.since) / DAY) : 0, overdue: !!(inf.due && inf.due < Date.now()) };
+    }).filter(Boolean);
+  }
+  function nudgeHtml() {
+    var st = data.settings;
+    if (Date.now() - (st.nudgeAt || 0) < 7 * DAY) return '';
+    var rows = recoverRows(), lines = [];
+    var old = rows.filter(function (r) { return r.age >= 30; }).length, od = rows.filter(function (r) { return r.overdue; }).length;
+    if (old) lines.push('⏰ ' + old + ' ग्राहकों का बाकी 30 दिन से पुराना · ' + old + ' customer(s) owe for 30+ days');
+    if (od) lines.push('📅 ' + od + ' ग्राहकों की देने की तारीख निकल गई · ' + od + ' promised date(s) have passed');
+    if (liveEntries().length > 3 && Date.now() - (st.lastBackup || 0) > 7 * DAY) lines.push('💾 बैकअप डाउनलोड कीजिए · Please download a backup');
+    if (!lines.length) return '';
+    return '<div class="nudge">' + lines.join('<br>') + '<div class="row" style="margin-top:8px"><button class="btn sm" data-act="goRecover">वसूली · Recover</button><button class="btn sm" data-act="goSettings">💾 बैकअप · Backup</button><button class="btn sm" data-act="dismissNudge">बाद में · Later</button></div></div>';
+  }
+
+  function recoverView() {
+    var rows = recoverRows();
+    rows.sort(function (a, b) { return ui.sort === 'age' ? (b.age - a.age) || (b.b - a.b) : b.b - a.b; });
+    var total = rows.reduce(function (s, r) { return s + r.b; }, 0);
+    var h = '<div class="card center"><div class="muted">वसूली बाकी · To recover</div><div class="big owe">' + fmt(total) + '</div><div class="muted">' + rows.length + ' ग्राहक · customers</div>';
+    h += '<div class="row" style="margin-top:10px"><button class="btn ' + (ui.sort === 'amount' ? 'sel' : '') + '" data-act="setSort" data-v="amount">रकम से · By amount</button><button class="btn ' + (ui.sort === 'age' ? 'sel' : '') + '" data-act="setSort" data-v="age">पुराना पहले · Oldest first</button></div></div>';
+    if (!rows.length) return h + '<div class="card center">सब चुकता! · All clear! 🎉</div>';
+    h += '<div class="card"><ul class="list">' + rows.map(function (r) {
+      return '<li style="flex-direction:column"><div style="display:flex;justify-content:space-between"><strong class="cust" data-act="open" data-v="' + r.c.id + '">' + esc(r.c.name) + '</strong><span class="amt owe">' + fmt(r.b) + '</span></div>' +
+        '<div class="muted">' + r.age + ' दिन से · for ' + r.age + ' days' + (r.due ? ' · देय · Due ' + dateOnly(r.due) : '') + (r.overdue ? ' <span class="badge">तारीख निकली · Overdue</span>' : '') + '</div>' +
+        '<div class="row" style="margin-top:8px"><a class="btn go" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="' + waLink(r.c, waText(r.c, r.b)) + '">📩 WhatsApp' + (r.c.phone ? '' : ' *') + '</a><button class="btn" data-act="open" data-v="' + r.c.id + '">खोलें · Open</button></div></li>';
+    }).join('') + '</ul><div class="muted">* नंबर नहीं है — ग्राहक खोलकर फ़ोन जोड़ें · no number saved; open the customer to add one</div></div>';
+    return h;
+  }
+
+  function receiptView() {
+    var c = custById(ui.selected); if (!c) return ledgerView();
+    var shop = data.settings.shop || 'Khata by Voice';
+    var es = liveEntries().filter(function (e) { return e.cid === c.id; }).sort(function (a, b) { return a.ts - b.ts; });
+    var run = 0, text = shop + ' — ' + c.name + '\n';
+    var rows = es.map(function (e) {
+      run += effect(e);
+      var d = e.discount ? (e.type === 'payment' ? ' (माफ़ ' + e.discount + ')' : ' (छूट ' + e.discount + ')') : '';
+      text += dateOnly(e.ts) + ' ' + TYPE_HI[e.type] + ' ' + (itemText(e) ? itemText(e) + ' ' : '') + (e.type === 'payment' ? '-' : '') + netOf(e) + d + ' = बाकी ' + run + '\n';
+      return '<tr><td>' + dateOnly(e.ts) + '</td><td>' + TYPE_LBL[e.type] + (itemText(e) ? ' · ' + esc(itemText(e)) : '') + '</td><td class="n">' + (e.type === 'payment' ? '−' : '') + fmt(netOf(e)) + (e.discount ? '<br><span class="muted">' + (e.type === 'payment' ? 'माफ़ ' : 'छूट ') + fmt(e.discount) + '</span>' : '') + '</td><td class="n">' + fmt(run) + '</td></tr>';
+    }).join('');
+    text += 'कुल बाकी · Total due: ' + run + '\nधन्यवाद · Thank you 🙏';
+    var h = '<button class="link noprint" data-act="open" data-v="' + c.id + '">← वापस · Back</button>';
+    h += '<div class="card"><div class="center"><div class="big">' + esc(shop) + '</div><div class="muted">हिसाब का विवरण · Account statement</div></div>';
+    h += '<p><strong>' + esc(c.name) + '</strong><br><span class="muted">' + new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) + '</span></p>';
+    h += '<table class="rec"><tr><th>तारीख · Date</th><th>विवरण · Details</th><th class="n">रकम · Amount</th><th class="n">बाकी · Due</th></tr>' + rows + '</table>';
+    h += '<p class="big center ' + (run > 0 ? 'owe' : 'clear') + '">कुल बाकी · Total due ' + fmt(run) + '</p><p class="center muted">धन्यवाद · Thank you 🙏</p></div>';
+    h += '<div class="row noprint"><button class="btn go" data-act="printRec">🖨️ प्रिंट / PDF · Print / Save PDF</button><a class="btn" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="' + waLink(c, text) + '">📩 WhatsApp</a></div>';
+    return h;
+  }
+
+  function csvCell(v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }
+  function csvText() {
+    var rows = [['Date', 'Customer', 'Type', 'Item', 'Amount', 'Discount/Waived', 'Effect on balance', 'Due date', 'Status']];
+    data.entries.slice().sort(function (a, b) { return a.ts - b.ts; }).forEach(function (e) {
+      var c = custById(e.cid);
+      rows.push([new Date(e.ts).toLocaleString('en-IN'), c ? c.name : '', e.type, itemText(e), e.amount, e.discount || 0, effect(e), e.due ? isoDate(e.due) : '', e.del ? 'deleted' : 'active']);
+    });
+    return '﻿' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n');
+  }
+  function download(name, mime, text) {
+    var blob = new Blob([text], { type: mime }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function settingsView() {
+    var st = data.settings;
+    var h = '<button class="link" data-act="goHome">← वापस · Back</button>';
+    h += '<div class="card"><strong>दुकान का नाम · Shop name</strong><input id="shopIn" class="field" placeholder="जैसे: शर्मा किराना · e.g. Sharma Kirana" value="' + esc(st.shop || '') + '"><button class="btn go" data-act="saveShop">सहेजें · Save</button><div class="muted">रसीद और याद दिलाने वाले संदेश में दिखेगा · Shown on receipts and reminders</div></div>';
+    h += '<div class="card"><strong>💾 बैकअप · Backup</strong><div class="muted">आख़िरी बैकअप · Last backup: ' + (st.lastBackup ? dateStr(st.lastBackup) : 'कभी नहीं · never') + '</div>';
+    h += '<div class="row" style="margin-top:8px"><button class="btn go" data-act="dlBackup">⬇︎ बैकअप डाउनलोड · Download backup</button><button class="btn" data-act="dlCsv">📊 CSV (Excel)</button></div>';
+    h += '<label style="display:block;margin-top:12px">बैकअप से वापस लाएँ · Restore from a backup file</label><input id="restoreIn" class="field" type="file" accept=".json,application/json"></div>';
+    h += '<div class="card"><strong>🔒 पिन · PIN lock</strong>';
+    if (st.pinHash) h += '<div class="muted">पिन चालू है · PIN is ON</div><div class="row" style="margin-top:8px"><button class="btn" data-act="lockNow">अभी लॉक करें · Lock now</button><button class="btn no" data-act="pinRemove">पिन हटाएँ · Remove PIN</button></div>';
+    else h += '<input id="pinNew" class="field" type="password" inputmode="numeric" maxlength="6" placeholder="4-6 अंक · 4-6 digits"><button class="btn go" data-act="pinSet">पिन लगाएँ · Set PIN</button>';
+    h += '<div class="muted" style="margin-top:6px">यह दूसरों को खाता खोलने से रोकता है। डेटा इसी फ़ोन में रहता है और इन्क्रिप्ट नहीं होता। · Stops casual snooping only. Data stays on this phone and is not encrypted.</div></div>';
+    var logs = data.log.slice().reverse().slice(0, 30);
+    h += '<div class="card"><strong>📜 बदलाव का इतिहास · Change history</strong><ul class="list">' + (logs.length ? logs.map(function (l) {
+      var b = l.before || {}, a2 = l.after || {};
+      var what = l.action === 'delete' ? 'हटाया · Deleted ' + fmt(b.amount) : l.action === 'restore' ? 'वापस लाया · Restored ' + fmt(a2.amount) : 'बदला · Edited ' + fmt(b.amount) + (b.discount ? ' (−' + b.discount + ')' : '') + ' → ' + fmt(a2.amount) + (a2.discount ? ' (−' + a2.discount + ')' : '');
+      return '<li><div><strong>' + esc(l.cname) + '</strong><br><span class="muted">' + dateStr(l.ts) + '</span></div><div class="amt" style="white-space:normal;text-align:right">' + what + '</div></li>';
+    }).join('') : '<li>अभी कोई बदलाव नहीं · No changes yet</li>') + '</ul></div>';
+    h += '<div class="footer"><button class="link" data-act="reset">डेमो डेटा रीसेट · Reset demo data</button></div>';
+    return h;
+  }
+
+  function lockView() {
+    return '<div class="card center" style="margin-top:40px"><div class="big">🔒</div><strong>पिन डालिए · Enter PIN</strong>' +
+      '<form id="pinForm"><input id="pinIn" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" style="text-align:center;font-size:28px">' +
+      (ui.msg ? '<div class="msg">' + esc(ui.msg) + '</div>' : '') + '<button class="btn go" type="submit" style="width:100%">खोलें · Unlock</button></form></div>';
   }
 
   function summaryView() {
@@ -498,15 +744,28 @@
     return h;
   }
 
+  var TYPING_IDS = ['typedIn', 'discIn', 'dueIn'];
+  function screenHtml() {
+    switch (ui.screen) {
+      case 'home': return homeView();
+      case 'ledger': return ledgerView();
+      case 'detail': return detailView();
+      case 'recover': return recoverView();
+      case 'receipt': return receiptView();
+      case 'settings': return settingsView();
+      default: return summaryView();
+    }
+  }
   function render() {
     var app = document.getElementById('app');
+    document.body.classList.toggle('locked', locked());
+    if (locked()) { app.innerHTML = lockView(); var pi = document.getElementById('pinIn'); if (pi) pi.focus(); return; }
     var ae = document.activeElement;
-    var keepId = ae && (ae.id === 'typedIn' || ae.id === 'discIn') ? ae.id : null;
+    var keepId = ae && TYPING_IDS.indexOf(ae.id) !== -1 ? ae.id : null;
     var keep = keepId ? ae.value : '';
-    var html = ui.screen === 'home' ? homeView() : ui.screen === 'ledger' ? ledgerView() : ui.screen === 'detail' ? detailView() : summaryView();
-    app.innerHTML = html;
-    var tabKey = ui.screen === 'detail' ? 'Ledger' : ui.screen.charAt(0).toUpperCase() + ui.screen.slice(1);
-    ['Home', 'Ledger', 'Summary'].forEach(function (k) { document.getElementById('tab' + k).classList.toggle('active', k === tabKey); });
+    app.innerHTML = screenHtml();
+    var tabKey = (ui.screen === 'detail' || ui.screen === 'receipt') ? 'Ledger' : ui.screen.charAt(0).toUpperCase() + ui.screen.slice(1);
+    ['Home', 'Ledger', 'Summary', 'Recover'].forEach(function (k) { document.getElementById('tab' + k).classList.toggle('active', k === tabKey); });
     if (keepId) { var i = document.getElementById(keepId); if (i) { i.value = keep; i.focus(); } }
   }
 
@@ -518,6 +777,8 @@
     else if (act === 'goHome') go('home');
     else if (act === 'goLedger') go('ledger');
     else if (act === 'goSummary') go('summary');
+    else if (act === 'goRecover') go('recover');
+    else if (act === 'goSettings') go('settings');
     else if (act === 'open') go('detail', v);
     else if (act === 'speakBal') speakBalance(ui.selected);
     else if (act === 'speakSum') speakSummary();
@@ -526,13 +787,14 @@
       if (d2) { setDiscount(d2, Number(v)); render(); }
     }
     else if (act === 'setType') { if (ui.pending && ui.pending.draft) { ui.pending.draft.type = v; setDiscount(ui.pending.draft, ui.pending.draft.discount); render(); } }
-    else if (act === 'yes') { if (ui.pending && ui.pending.kind === 'confirm') commit(ui.pending.draft); }
+    else if (act === 'yes') { if (ui.pending && ui.pending.kind === 'confirm') commit(ui.pending.draft); else if (ui.pending && ui.pending.kind === 'undo') applyCorrection(ui.pending); }
     else if (act === 'no') { ui.pending = null; render(); say('ठीक है, रद्द किया।'); }
+    else if (act === 'paidClear') { if (ui.pending && ui.pending.draft) { ui.pending.draft.paid = 0; render(); } }
     else if (act === 'who') pickWho(v);
     else if (act === 'remind') {
       var c = custById(ui.selected), b = balanceOf(ui.selected);
       if (b <= 0) { toast('कुछ बाकी नहीं है · Nothing due'); return; }
-      ui.reminder = 'नमस्ते ' + c.name + ', आपके ' + fmt(b) + ' बाकी हैं। जब सुविधा हो, कृपया चुका दीजिए। धन्यवाद 🙏\nHello ' + c.name + ', ' + fmt(b) + ' is pending. Please pay when convenient. Thank you 🙏';
+      ui.reminder = waText(c, b);
       render();
     }
     else if (act === 'copyRem') {
@@ -540,11 +802,61 @@
       if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { toast('कॉपी हो गया · Copied ✓'); }, function () { toast('कॉपी नहीं हुआ · Copy failed'); });
       else { document.getElementById('remText').select(); document.execCommand('copy'); toast('कॉपी हो गया · Copied ✓'); }
     }
+    else if (act === 'setSort') { ui.sort = v; render(); }
+    else if (act === 'dismissNudge') { data.settings.nudgeAt = Date.now(); save(); render(); }
+    else if (act === 'savePhone') {
+      var c3 = custById(ui.selected), ph = document.getElementById('phoneIn').value.trim();
+      if (ph && String(ph).replace(/\D/g, '').length < 10) { toast('10 अंकों का नंबर डालिए · Enter a 10-digit number'); return; }
+      c3.phone = ph; save(); render(); toast('फ़ोन सहेजा · Phone saved ✓');
+    }
+    else if (act === 'receipt') go('receipt', ui.selected);
+    else if (act === 'printRec') window.print();
+    else if (act === 'editEntry') { ui.editing = v; ui.reminder = null; render(); window.scrollTo(0, 0); }
+    else if (act === 'cancelEdit') { ui.editing = null; render(); }
+    else if (act === 'saveEdit') {
+      var en = data.entries.filter(function (x) { return x.id === ui.editing; })[0]; if (!en) return;
+      var amt = Math.floor(Number(document.getElementById('edAmt').value));
+      if (!(amt > 0)) { toast('रकम डालिए · Enter an amount'); return; }
+      var before = clone(en);
+      en.type = document.getElementById('edType').value; en.amount = amt;
+      var dsc = Math.max(0, Math.floor(Number(document.getElementById('edDisc').value) || 0));
+      en.discount = en.type === 'payment' ? dsc : Math.min(dsc, amt);
+      var itx = document.getElementById('edItem').value.trim();
+      if (itx !== itemText(en)) { en.item = itx; en.qty = null; en.unit = null; }
+      var dv = document.getElementById('edDue').value;
+      en.due = en.type === 'credit' && dv ? new Date(dv + 'T23:59:59').getTime() : null;
+      logChange('edit', en, before); save(); ui.editing = null; render(); toast('बदल दिया · Updated ✓');
+    }
+    else if (act === 'delEntry') {
+      var en2 = data.entries.filter(function (x) { return x.id === ui.editing; })[0]; if (!en2) return;
+      if (!confirm('यह एंट्री हटाएँ? इतिहास में रहेगी। · Delete this entry? It stays in the history.')) return;
+      removeEntry(en2); save(); ui.editing = null; render(); toast('हटा दिया · Deleted');
+    }
+    else if (act === 'restoreEntry') {
+      var en3 = data.entries.filter(function (x) { return x.id === ui.editing; })[0]; if (!en3) return;
+      var b3 = clone(en3); en3.del = false; logChange('restore', en3, b3); save(); ui.editing = null; render(); toast('वापस आ गया · Restored ✓');
+    }
+    else if (act === 'saveShop') { data.settings.shop = document.getElementById('shopIn').value.trim(); save(); toast('सहेजा · Saved ✓'); }
+    else if (act === 'dlBackup') {
+      data.settings.lastBackup = Date.now(); save();
+      download('khata-backup-' + isoDate(Date.now()) + '.json', 'application/json', JSON.stringify(data, null, 2)); render();
+    }
+    else if (act === 'dlCsv') download('khata-' + isoDate(Date.now()) + '.csv', 'text/csv;charset=utf-8', csvText());
+    else if (act === 'pinSet') {
+      var pv = document.getElementById('pinNew').value.trim();
+      if (!/^\d{4,6}$/.test(pv)) { toast('4 से 6 अंक डालिए · Enter 4 to 6 digits'); return; }
+      data.settings.pinHash = hashPin(pv); ui.unlocked = true; save(); render(); toast('पिन लग गया · PIN set ✓');
+    }
+    else if (act === 'pinRemove') { if (confirm('पिन हटाएँ? · Remove the PIN?')) { data.settings.pinHash = ''; save(); render(); toast('पिन हटा · PIN removed'); } }
+    else if (act === 'lockNow') { ui.unlocked = false; ui.msg = ''; render(); }
     else if (act === 'reset') {
-      if (confirm('डेमो डेटा वापस लाएँ? सारी नई एंट्री मिट जाएँगी। · Restore demo data? All new entries will be erased.')) { data = seed(); save(); ui.pending = null; ui.heard = ''; render(); toast('रीसेट हो गया · Reset done'); }
+      if (confirm('डेमो डेटा वापस लाएँ? सारी नई एंट्री मिट जाएँगी। · Restore demo data? All new entries will be erased.')) { var keepPin = data.settings.pinHash; data = seed(); data.settings.pinHash = keepPin; save(); ui.pending = null; ui.heard = ''; render(); toast('रीसेट हो गया · Reset done'); }
     }
   });
   document.addEventListener('input', function (ev) {
+    if (ev.target.id === 'dueIn' && ui.pending && ui.pending.draft) {
+      ui.pending.draft.due = ev.target.value ? new Date(ev.target.value + 'T23:59:59').getTime() : null; return;
+    }
     if (ev.target.id !== 'discIn' || !ui.pending || !ui.pending.draft) return;
     var d = ui.pending.draft;
     var n = setDiscount(d, ev.target.value);
@@ -553,17 +865,38 @@
   });
   // typing pauses the microphone so a noisy shop doesn't interrupt; leaving the box resumes it
   document.addEventListener('focusin', function (ev) {
-    if (ev.target.id === 'discIn' || ev.target.id === 'typedIn') {
+    if (TYPING_IDS.indexOf(ev.target.id) !== -1) {
       ui.typing = true; try { if (rec) rec.abort(); } catch (e) {}
     }
   });
   document.addEventListener('focusout', function (ev) {
-    if (ev.target.id === 'discIn' || ev.target.id === 'typedIn') {
+    if (TYPING_IDS.indexOf(ev.target.id) !== -1) {
       ui.typing = false;
-      setTimeout(function () { var a = document.activeElement; if (!(a && (a.id === 'discIn' || a.id === 'typedIn')) && handsFree() && !ui.listening) startListening(true); }, 400);
+      setTimeout(function () { var a = document.activeElement; if (!(a && TYPING_IDS.indexOf(a.id) !== -1) && handsFree() && !ui.listening) startListening(true); }, 400);
     }
   });
+  document.addEventListener('change', function (ev) {
+    if (ev.target.id !== 'restoreIn' || !ev.target.files || !ev.target.files[0]) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      try {
+        var obj = JSON.parse(rd.result);
+        if (!obj || !Array.isArray(obj.customers) || !Array.isArray(obj.entries)) throw new Error('bad');
+        if (!confirm('इस बैकअप से सब कुछ बदल जाएगा (' + obj.entries.length + ' एंट्री)। ठीक है? · Replace everything with this backup (' + obj.entries.length + ' entries)?')) return;
+        var pin = data.settings.pinHash;
+        data = fix(obj); data.settings.pinHash = pin; save(); ui.pending = null; render(); toast('बैकअप वापस आ गया · Backup restored ✓');
+      } catch (e) { toast('यह बैकअप फ़ाइल सही नहीं है · Not a valid backup file'); }
+    };
+    rd.readAsText(ev.target.files[0]);
+  });
   document.addEventListener('submit', function (ev) {
+    if (ev.target.id === 'pinForm') {
+      ev.preventDefault();
+      var pe = document.getElementById('pinIn');
+      if (hashPin(pe.value.trim()) === data.settings.pinHash) { ui.unlocked = true; ui.msg = ''; render(); }
+      else { ui.msg = 'गलत पिन · Wrong PIN'; render(); }
+      return;
+    }
     if (ev.target.id !== 'typedForm') return;
     ev.preventDefault();
     var inp = document.getElementById('typedIn'); var t = inp.value.trim();
@@ -575,6 +908,9 @@
   if (window.speechSynthesis) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = function () {}; }
   save();
   render();
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+  }
 })();
 </script>
 </body>

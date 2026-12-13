@@ -155,6 +155,68 @@ test('Hands-free yes/no variants and discount-by-voice during confirm', () => {
   assert.strictEqual(P.parse('35 rupaye chhoot').discount, 35);
 });
 
+test('Final-price discount: "120 ka tha, 100 mein diya"', () => {
+  const r = P.parse('Sharma ji ko chawal 120 ka tha 100 mein diya udhaar');
+  assert.strictEqual(r.amount, 120);
+  assert.strictEqual(r.discount, 20);
+  assert.strictEqual(r.type, 'credit');
+  assert.strictEqual(r.item, 'chawal');
+});
+
+test('Final-price in Devanagari', () => {
+  const r = P.parse('रमेश को तेल 150 रुपये का था 130 में दिया नकद');
+  assert.strictEqual(r.amount, 150);
+  assert.strictEqual(r.discount, 20);
+  assert.strictEqual(r.type, 'cash');
+});
+
+test('Multiple items in one sentence', () => {
+  const r = P.parse('Sharma ji ko 2 kilo chawal 1 litre tel 300 rupaye udhaar');
+  assert.strictEqual(r.items.length, 2);
+  assert.deepStrictEqual([r.items[0].qty, r.items[0].unit, r.items[0].item], [2, 'kg', 'chawal']);
+  assert.deepStrictEqual([r.items[1].qty, r.items[1].unit, r.items[1].item], [1, 'L', 'tel']);
+  assert.strictEqual(r.amount, 300);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('Part payment in the same sentence', () => {
+  const r = P.parse('Sharma ji ko 300 ka saman 100 abhi diye baaki udhaar');
+  assert.strictEqual(r.amount, 300);
+  assert.strictEqual(r.paid, 100);
+  assert.strictEqual(r.type, 'credit');
+});
+
+test('A plain payment is not mistaken for part payment', () => {
+  const r = P.parse('Sharma ji ne 50 rupaye diye');
+  assert.strictEqual(r.type, 'payment');
+  assert.strictEqual(r.paid, 0);
+});
+
+test('Due dates: "2 din mein dega", "agle hafte", weekday', () => {
+  assert.strictEqual(P.parse('Mohan ko 200 rupaye udhaar 2 din mein dega').dueDays, 2);
+  assert.strictEqual(P.parse('Mohan ko 200 rupaye udhaar 2 din mein dega').amount, 200);
+  assert.strictEqual(P.parse('Mohan ko 200 rupaye udhaar agle hafte dega').dueDays, 7);
+  const d = P.parse('Mohan ko 200 rupaye udhaar shaniwar ko dega').dueDays;
+  assert.ok(d >= 1 && d <= 7);
+  assert.strictEqual(P.parse('Mohan ko 200 rupaye udhaar').dueDays, null);
+});
+
+test('Voice correction: delete last entry', () => {
+  const r = P.parse('Sharma ji ka pichla entry delete karo');
+  assert.strictEqual(r.intent, 'undo');
+  assert.strictEqual(r.name, 'Sharma Ji');
+  assert.strictEqual(P.parse('pichla entry hatao').intent, 'undo');
+  assert.strictEqual(P.parse('पिछली एंट्री हटाओ').intent, 'undo');
+});
+
+test('Voice correction: "pichla 50 nahi 60 tha"', () => {
+  const r = P.parse('Sharma ji ka pichla 50 nahi 60 tha');
+  assert.strictEqual(r.intent, 'fix');
+  assert.strictEqual(r.newAmount, 60);
+  assert.strictEqual(r.name, 'Sharma Ji');
+  assert.strictEqual(P.parse('pichla entry 80 badlo').newAmount, 80);
+});
+
 test('Names match across scripts and spellings', () => {
   assert.strictEqual(P.skeleton('शर्मा'), P.skeleton('Sharma'));
   assert.strictEqual(P.skeleton('Sharmaa'), P.skeleton('sharma'));
