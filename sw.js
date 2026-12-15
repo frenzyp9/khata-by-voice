@@ -1,5 +1,5 @@
 // Offline support: network first (so updates arrive quickly), cached copy when there is no internet.
-var CACHE = 'khata-v5';
+var CACHE = 'khata-v6';
 var SHELL = ['./', 'index.html', 'parser.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));

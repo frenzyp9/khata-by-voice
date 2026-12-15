@@ -46,7 +46,7 @@
   var OWNER_MARKERS = ['ka', 'का', 'ki', 'की', 'ke', 'के'];
   var HONORIFICS = ['ji', 'जी', 'bhaiya', 'भैया', 'bhai', 'भाई', 'didi', 'दीदी', 'sahab', 'साहब',
     'uncle', 'अंकल', 'aunty', 'आंटी', 'madam', 'मैडम', 'sir', 'सर'];
-  var VERBS_BEFORE_DO = ['likh', 'लिख', 'de', 'दे', 'kar', 'कर', 'karo', 'करो'];
+  var VERBS_BEFORE_DO = ['likh', 'लिख', 'de', 'दे', 'kar', 'कर', 'karo', 'करो', 'hata', 'हटा', 'mita', 'मिटा'];
 
   // Bargaining: "20 rupaye chhoot", "20 rupaye kam kar diye", "discount 30", "10 rupaye maaf"
   var DISCOUNT_WORDS = ['chhoot', 'chhut', 'choot', 'chut', 'छूट', 'छुट', 'discount', 'डिस्काउंट', 'डिस्काउन्ट',
@@ -75,6 +75,9 @@
   var UNDO_WORDS = ['delete', 'hatao', 'हटाओ', 'hata', 'हटा', 'mitao', 'मिटाओ', 'mita', 'मिटा', 'undo', 'remove'];
   var LAST_WORDS = ['pichla', 'पिछला', 'pichli', 'पिछली', 'last', 'aakhri', 'आखिरी', 'akhri'];
   var FIX_WORDS = ['badlo', 'बदलो', 'change', 'sudharo', 'सुधारो'];
+  var DEL_CUST_WORDS = UNDO_WORDS.concat(['डिलीट', 'हटाएँ', 'हटाएं', 'hatado', 'hataiye', 'हटाइए']);
+  var DEL_CUST_SKIP = ['customer', 'ग्राहक', 'grahak', 'account', 'khata', 'खाता', 'pura', 'पूरा', 'naam', 'नाम',
+    'ko', 'को', 'karo', 'करो', 'kar', 'कर', 'do', 'दो', 'de', 'दे', 'dijiye', 'दीजिए', 'se', 'से'];
 
   function has(list, w) { return list.indexOf(w) !== -1; }
   function isOwn(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
@@ -234,6 +237,10 @@
       if (containsAny(tokens, FIX_WORDS) && ns.length >= 1) return { intent: 'fix', nameTokens: who, name: displayName(who), newAmount: ns[ns.length - 1].value };
     }
     if (asksSummary) return { intent: 'summary' };
+    if (!containsAny(tokens, LAST_WORDS) && containsAny(tokens, DEL_CUST_WORDS) && !containsAny(tokens, ['entry', 'एंट्री']) && !findNumbers(tokens).length) {
+      var whoCust = tokens.filter(function (t) { return !has(DEL_CUST_WORDS, t) && !has(DEL_CUST_SKIP, t); });
+      return { intent: 'deleteCustomer', nameTokens: whoCust, name: displayName(whoCust) };
+    }
     if (asksBalance || (containsAny(tokens, ['hisaab', 'हिसाब']) && containsAny(tokens, OWNER_MARKERS) && !containsAny(tokens, ['aaj', 'आज']))) {
       var idx = -1;
       for (var i = 0; i < tokens.length; i++) { if (has(OWNER_MARKERS, tokens[i])) { idx = i; break; } }

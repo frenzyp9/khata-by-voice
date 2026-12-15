@@ -277,4 +277,17 @@ test('"ke 50 rupaye jama" names the customer; "5 rupaye ki chhoot" alone does no
   assert.deepStrictEqual(P.parse('5 rupaye ki chhoot').nameTokens, []);
 });
 
+test('Delete customer voice intent (Roman & Devanagari)', () => {
+  const a = P.parse('Ramesh ko hata do');
+  assert.strictEqual(a.intent, 'deleteCustomer');
+  assert.strictEqual(a.name, 'Ramesh');
+  const b = P.parse('रमेश कुमार को हटा दो');
+  assert.strictEqual(b.intent, 'deleteCustomer');
+  assert.strictEqual(b.name, 'रमेश कुमार');
+  const c = P.parse('delete Sharma ji');
+  assert.strictEqual(c.intent, 'deleteCustomer');
+  assert.strictEqual(c.name, 'Sharma Ji');
+  assert.strictEqual(P.parse('Sharma ji ka pichla entry delete karo').intent, 'undo');
+});
+
 console.log('\n' + passed + ' passed');

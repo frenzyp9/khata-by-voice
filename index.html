@@ -127,7 +127,8 @@
   nav.tabs button.active { color: var(--red); border-top-color: var(--red); background: rgba(142,43,34,.07); }
   @media (max-width: 480px) { nav.tabs button { font-size: 16px; padding-left: 2px; padding-right: 2px; } .brand-en { display: none; } .shopname { flex-basis: auto; } .parchi { font-size: 18px; } .parchi:nth-child(n) { margin-left: 0; } .speak-t { font-size: 36px; } }
   nav.tabs span { display: block; font-family: var(--body); font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); margin-top: 2px; }
-  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 104px; background: var(--ink); color: var(--paper2); padding: 10px 18px; border-radius: 6px; font-size: 16px; z-index: 5; }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 104px; background: var(--ink); color: var(--paper2); padding: 10px 16px; border-radius: 6px; font-size: 16px; z-index: 5; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); }
+  .toast .btn.sm { background: var(--gold); color: var(--ink); border-color: var(--paper2); box-shadow: none; min-height: 34px; padding: 4px 10px; flex: 0 0 auto; }
   @media print { header, nav.tabs, .noprint, .toast, form.typed { display: none !important; } body { padding: 0; background: #fff; } .card { border: 0; box-shadow: none; } }
 
   /* ---- decluttered: calmer slips, collapsible extras, bill table ---- */
@@ -186,6 +187,12 @@
   var P = window.KhataParser;
   var KEY = 'khata_by_voice_v1';
   var DAY = 86400000;
+  var BACKUP_VERSION = 2;
+  var BIN_DAYS = 30;
+  var BIN_MS = BIN_DAYS * DAY;
+  var SNAP_INTERVAL = 5 * 60 * 1000;
+  var SNAP_DB = 'khata_backups_v1';
+  var SNAP_STORE = 'snapshots';
 
   // ---------- data ----------
   function uid(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -218,21 +225,33 @@
     return { customers: cs, entries: es, log: [], settings: { shop: '', pinHash: '', lastBackup: 0, nudgeAt: 0, lang: 'hi' } };
   }
   function fix(d) {
-    d.log = d.log || [];
+    d.customers = Array.isArray(d.customers) ? d.customers : [];
+    d.entries = Array.isArray(d.entries) ? d.entries : [];
+    d.log = Array.isArray(d.log) ? d.log : [];
     d.settings = Object.assign({ shop: '', pinHash: '', lastBackup: 0, nudgeAt: 0, lang: 'hi' }, d.settings || {});
+    var now = Date.now();
+    d.customers.forEach(function (c) { if (c.del && !c.delAt) c.delAt = now; });
+    d.entries.forEach(function (e) { if (e.del && !e.delAt) e.delAt = now; });
     return d;
   }
-  function load() {
+  function loadWithStatus() {
+    var raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { return { data: seed(), emptyOrCorrupted: true, reason: 'error' }; }
+    if (!raw) return { data: seed(), emptyOrCorrupted: true, reason: 'empty' };
     try {
-      var raw = localStorage.getItem(KEY);
-      if (raw) { var d = JSON.parse(raw); if (d && d.customers && d.entries) return fix(d); }
+      var d = JSON.parse(raw);
+      if (d && Array.isArray(d.customers) && Array.isArray(d.entries)) return { data: fix(d), emptyOrCorrupted: false };
     } catch (e) {}
-    return seed();
+    return { data: seed(), emptyOrCorrupted: true, reason: 'corrupted' };
   }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
-  var data = load();
+  var loadInfo = loadWithStatus();
+  var data = loadInfo.data;
+  function save(skipSnap) {
+    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {}
+    if (!skipSnap) maybeAutoSnapshot();
+  }
 
-  var ui = { screen: 'home', selected: null, heard: '', listening: false, pending: null, msg: '', reminder: null, silentTries: 0, idle: 0, typing: false, editing: null, sort: 'amount', unlocked: false, adjOpen: false };
+  var ui = { screen: 'home', selected: null, heard: '', listening: false, pending: null, msg: '', reminder: null, silentTries: 0, idle: 0, typing: false, editing: null, sort: 'amount', unlocked: false, adjOpen: false, restoreOffer: null, snapshots: [], snapshotsLoaded: false, confirmPurge: null, persistState: 'unknown', persistDismissed: false };
 
   // ---------- helpers ----------
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -248,11 +267,17 @@
   function balanceOf(cid) {
     return data.entries.reduce(function (s, e) { return e.cid === cid ? s + effect(e) : s; }, 0);
   }
+  function liveCustomers() { return data.customers.filter(function (c) { return !c.del; }); }
   function liveEntries() { return data.entries.filter(function (e) { return !e.del; }); }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function safeConfirm(msg) { try { return window.confirm(msg); } catch (e) { return true; } }
   function logChange(action, en, before) {
     var c = custById(en.cid);
-    data.log.push({ id: uid('l'), ts: Date.now(), action: action, eid: en.id, cname: c ? c.name : '?', before: before, after: clone(en) });
+    data.log.push({ id: uid('l'), ts: Date.now(), action: action, eid: en.id, cname: c ? c.name : '?', before: before, after: action === 'purge' ? null : clone(en) });
+    if (data.log.length > 300) data.log = data.log.slice(-300);
+  }
+  function logCust(action, c, before, after) {
+    data.log.push({ id: uid('l'), ts: Date.now(), action: action, kind: 'customer', cid: c.id, cname: c.name, before: before || null, after: after || null });
     if (data.log.length > 300) data.log = data.log.slice(-300);
   }
   function lineText(l) { return ((l.qty ? l.qty + ' ' + unitName(l.unit) + ' ' : '') + (l.item || '')).trim(); }
@@ -282,9 +307,238 @@
   var UNIT_EN = { kg: 'kg', g: 'g', packet: 'packet', L: 'L', dozen: 'dozen', pc: 'pc', bottle: 'bottle', box: 'box' };
   function unitName(u) { return u ? T(UNIT_HI[u] || '', UNIT_EN[u] || '') : ''; }
   function typeName(t) { return T({ credit: 'उधार', payment: 'जमा', cash: 'नकद' }[t], { credit: 'Credit', payment: 'Paid', cash: 'Cash' }[t]); }
-  function toast(t) {
-    var el = document.getElementById('toast'); el.textContent = t; el.style.display = 'block';
-    clearTimeout(toast.t); toast.t = setTimeout(function () { el.style.display = 'none'; }, 2200);
+  function toast(t, undoFn) {
+    var el = document.getElementById('toast');
+    clearTimeout(toast.t);
+    el.innerHTML = '<span>' + esc(t) + '</span>';
+    if (undoFn) {
+      var btn = document.createElement('button');
+      btn.className = 'btn sm';
+      btn.id = 'toastUndoBtn';
+      btn.type = 'button';
+      btn.textContent = T('वापस लाएँ', 'Undo');
+      btn.onclick = function () { clearTimeout(toast.t); el.style.display = 'none'; undoFn(); };
+      el.appendChild(btn);
+    }
+    el.style.display = 'flex';
+    toast.t = setTimeout(function () { el.style.display = 'none'; }, undoFn ? 10000 : 2200);
+  }
+
+  // ---------- backup checksum, migration & IndexedDB snapshots ----------
+  function canonicalJson(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
+    return '{' + Object.keys(v).sort().filter(function (k) { return v[k] !== undefined; }).map(function (k) {
+      return JSON.stringify(k) + ':' + canonicalJson(v[k]);
+    }).join(',') + '}';
+  }
+  function hashPair(str, seedVal) {
+    var h1 = 0xdeadbeef ^ seedVal, h2 = 0x41c6ce57 ^ (seedVal * 31);
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  function computeChecksum(d) {
+    var s = canonicalJson(d);
+    return 'v2-' + hashPair(s, 17) + '-' + hashPair(s, 997);
+  }
+  function makeBackupObject() {
+    var d = clone(data);
+    return { app: 'khata-by-voice', version: BACKUP_VERSION, exportedAt: Date.now(), data: d, checksum: computeChecksum(d) };
+  }
+  function migrateBackup(raw) {
+    var obj;
+    try { obj = JSON.parse(raw); } catch (e) { throw new Error(T('यह बैकअप फ़ाइल सही नहीं है (JSON खराब है)', 'Not a valid backup file (corrupted JSON)')); }
+    if (!obj || typeof obj !== 'object') throw new Error(T('यह बैकअप फ़ाइल सही नहीं है', 'Not a valid backup file'));
+    if (obj.version !== undefined) {
+      if (typeof obj.version !== 'number' || obj.version < 1 || obj.version > BACKUP_VERSION) {
+        throw new Error(T('इस बैकअप फ़ाइल का वर्ज़न (' + obj.version + ') सपोर्ट नहीं होता', 'Unsupported backup version (' + obj.version + ')'));
+      }
+      if (obj.version === 2) {
+        if (!obj.data || !Array.isArray(obj.data.customers) || !Array.isArray(obj.data.entries)) {
+          throw new Error(T('बैकअप फ़ाइल अधूरी या खराब है', 'Backup file is incomplete or invalid'));
+        }
+        if (typeof obj.checksum !== 'string' || obj.checksum !== computeChecksum(obj.data)) {
+          throw new Error(T('बैकअप फ़ाइल खराब या बदली हुई है (चेकसम मेल नहीं खाया)। कुछ नहीं बदला गया।', 'Backup file is corrupted or tampered with (checksum mismatch). Nothing was changed.'));
+        }
+        return fix(clone(obj.data));
+      }
+      var d1 = obj.data || obj;
+      if (!d1 || !Array.isArray(d1.customers) || !Array.isArray(d1.entries)) {
+        throw new Error(T('बैकअप फ़ाइल अधूरी या खराब है', 'Backup file is incomplete or invalid'));
+      }
+      return fix(clone(d1));
+    }
+    if (obj.checksum !== undefined || !Array.isArray(obj.customers) || !Array.isArray(obj.entries)) {
+      throw new Error(T('यह बैकअप फ़ाइल सही नहीं है', 'Not a valid backup file'));
+    }
+    return fix(clone(obj));
+  }
+
+  var lastAutoSnapTs = 0;
+  var snapQueue = Promise.resolve();
+  function openSnapDB() {
+    return new Promise(function (resolve, reject) {
+      if (typeof indexedDB === 'undefined') return resolve(null);
+      try {
+        var req = indexedDB.open(SNAP_DB, 1);
+        req.onupgradeneeded = function (ev) {
+          var db = ev.target.result;
+          if (!db.objectStoreNames.contains(SNAP_STORE)) {
+            var st = db.createObjectStore(SNAP_STORE, { keyPath: 'id' });
+            st.createIndex('ts', 'ts', { unique: false });
+          }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error); };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function pruneSelection(all, now) {
+    var sorted = all.slice().sort(function (a, b) { return b.ts - a.ts; });
+    var keep = {};
+    sorted.slice(0, 10).forEach(function (s) { keep[s.id] = true; });
+    var cutoff7 = Math.min(dayStart(now) - 6 * DAY, now - 7 * DAY);
+    var seenDay = {};
+    sorted.forEach(function (s) {
+      if (s.ts < cutoff7) return;
+      var dk = isoDate(s.ts);
+      if (!seenDay[dk]) { seenDay[dk] = true; keep[s.id] = true; }
+    });
+    return {
+      kept: sorted.filter(function (s) { return !!keep[s.id]; }),
+      dropIds: sorted.filter(function (s) { return !keep[s.id]; }).map(function (s) { return s.id; })
+    };
+  }
+  function backupsListHtml() {
+    if (!ui.snapshotsLoaded) return '<li class="muted">' + T('लोड हो रहा है…', 'Loading…') + '</li>';
+    if (!ui.snapshots.length) return '<li class="muted">' + T('अभी कोई ऑटो बैकअप नहीं है', 'No auto-backups yet') + '</li>';
+    return ui.snapshots.map(function (s) {
+      return '<li><div><strong>' + dateStr(s.ts) + '</strong><br><span class="muted">' + T(s.custCount + ' ग्राहक · ' + s.entryCount + ' एंट्री', s.custCount + ' customers · ' + s.entryCount + ' entries') + '</span></div>' +
+        '<button class="btn sm" style="flex:0 0 auto" data-act="restoreSnap" data-v="' + esc(s.id) + '">' + T('वापस लाएँ', 'Restore') + '</button></li>';
+    }).join('');
+  }
+  function updateBackupsListDom() {
+    var el = document.getElementById('backupsList');
+    if (el) el.innerHTML = backupsListHtml();
+  }
+  function writeSnapshotNow(snap, now) {
+    return openSnapDB().then(function (db) {
+      if (!db) return [];
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(SNAP_STORE, 'readwrite');
+        var st = tx.objectStore(SNAP_STORE);
+        st.put(snap);
+        var gReq = st.getAll();
+        gReq.onsuccess = function () {
+          var sel = pruneSelection(gReq.result || [], now);
+          sel.dropIds.forEach(function (id) { st.delete(id); });
+          tx.oncomplete = function () { db.close(); resolve(sel.kept); };
+          tx.onerror = function () { db.close(); reject(tx.error); };
+        };
+        gReq.onerror = function () { db.close(); reject(gReq.error); };
+      });
+    }).then(function (kept) {
+      ui.snapshots = kept || [];
+      ui.snapshotsLoaded = true;
+      updateBackupsListDom();
+      return kept;
+    }).catch(function () { return []; });
+  }
+  function takeSnapshot(reason, force) {
+    var now = Date.now();
+    if (!force && lastAutoSnapTs && now >= lastAutoSnapTs && (now - lastAutoSnapTs) < SNAP_INTERVAL) {
+      return Promise.resolve(null);
+    }
+    if (!force) lastAutoSnapTs = now;
+    var snap = {
+      id: uid('snap') + Math.random().toString(36).slice(2, 5),
+      ts: now,
+      reason: reason || 'auto',
+      custCount: liveCustomers().length,
+      entryCount: liveEntries().length,
+      data: clone(data)
+    };
+    snapQueue = snapQueue.then(function () { return writeSnapshotNow(snap, now); });
+    return snapQueue;
+  }
+  function maybeAutoSnapshot() { return takeSnapshot('auto', false); }
+  function listSnapshots() {
+    return openSnapDB().then(function (db) {
+      if (!db) return [];
+      return new Promise(function (resolve) {
+        var tx = db.transaction(SNAP_STORE, 'readonly');
+        var req = tx.objectStore(SNAP_STORE).getAll();
+        req.onsuccess = function () {
+          var res = (req.result || []).sort(function (a, b) { return b.ts - a.ts; });
+          db.close();
+          resolve(res);
+        };
+        req.onerror = function () { db.close(); resolve([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  function refreshSnapshots() {
+    return snapQueue.then(function () { return listSnapshots(); }).then(function (list) {
+      ui.snapshots = list;
+      ui.snapshotsLoaded = true;
+      if (list.length && (!lastAutoSnapTs || list[0].ts > lastAutoSnapTs)) lastAutoSnapTs = list[0].ts;
+      updateBackupsListDom();
+      return list;
+    });
+  }
+  function initStoragePersistence() {
+    if (!navigator.storage || !navigator.storage.persist) return;
+    try {
+      var check = navigator.storage.persisted ? navigator.storage.persisted() : Promise.resolve(false);
+      check.then(function (already) {
+        if (already) { ui.persistState = 'granted'; return; }
+        return navigator.storage.persist().then(function (granted) {
+          ui.persistState = granted ? 'granted' : 'denied';
+          render();
+        });
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function purgeExpired() {
+    var now = Date.now(), cutoff = now - BIN_MS;
+    var expCusts = data.customers.filter(function (c) { return c.del && c.delAt && c.delAt <= cutoff; });
+    var expEntries = data.entries.filter(function (e) {
+      if (!e.del || e.delWithCust || !e.delAt || e.delAt > cutoff) return false;
+      var c = custById(e.cid);
+      if (c && c.del) return false;
+      if (e.partOf) {
+        var parent = data.entries.filter(function (p) { return p.id === e.partOf; })[0];
+        if (parent && parent.del) return false;
+      }
+      return true;
+    });
+    if (!expCusts.length && !expEntries.length) return false;
+    takeSnapshot('before-purge', true);
+    var dropCid = {}, dropEid = {};
+    expCusts.forEach(function (c) {
+      dropCid[c.id] = true;
+      var count = data.entries.filter(function (e) { return e.cid === c.id; }).length;
+      logCust('purge', c, { name: c.name, count: count }, null);
+    });
+    expEntries.forEach(function (e) {
+      dropEid[e.id] = true;
+      logChange('purge', e, clone(e));
+      data.entries.filter(function (x) { return x.partOf === e.id && x.del; }).forEach(function (x) {
+        dropEid[x.id] = true;
+        logChange('purge', x, clone(x));
+      });
+    });
+    data.customers = data.customers.filter(function (c) { return !dropCid[c.id]; });
+    data.entries = data.entries.filter(function (e) { return !dropCid[e.cid] && !dropEid[e.id]; });
+    save(true);
+    return true;
   }
 
   // ---------- speech out ----------
@@ -312,7 +566,7 @@
   var rec = null;
 
   // While a question is open (confirm / amount / name / which one) the app keeps listening on its own.
-  function handsFree() { return !!(ui.pending && ui.screen === 'home' && !ui.typing); }
+  function handsFree() { return !!(ui.pending && (ui.screen === 'home' || ui.pending.kind === 'delCust') && !ui.typing); }
   function relisten(ms) { setTimeout(function () { if (handsFree() && !ui.listening) startListening(true); }, ms || 250); }
 
   function startListening(auto) {
@@ -377,8 +631,8 @@
   function stopListening() { try { if (rec) rec.abort(); } catch (e) {} ui.listening = false; render(); }
 
   // ---------- conversation ----------
-  var ECHO = ['रद्द किया', 'लिख लिया', 'लिख दूँ', 'लिख दूं', 'दोबारा बोलिए', 'मैं सुन रहा', 'हाँ या नहीं बोलिए', 'कितने रुपये', 'किसके नाम पर लिखूँ',
-    'cancelled', 'canceled', 'shall i save', 'say it again', 'i am listening', 'say yes or no', 'how many rupees', 'whose name'];
+  var ECHO = ['रद्द किया', 'लिख लिया', 'लिख दूँ', 'लिख दूं', 'दोबारा बोलिए', 'मैं सुन रहा', 'हाँ या नहीं बोलिए', 'कितने रुपये', 'किसके नाम पर लिखूँ', 'पक्का करने के लिए', 'रीसायकल बिन में भेज दिया',
+    'cancelled', 'canceled', 'shall i save', 'say it again', 'i am listening', 'say yes or no', 'how many rupees', 'whose name', 'say yes or type', 'moved to recycle bin'];
   function handle(text) {
     var lower = String(text).toLowerCase();
     if (ECHO.some(function (e) { return lower.indexOf(e) !== -1; })) {   // the mic picked up the app's own voice
@@ -390,12 +644,13 @@
     if (p.intent === 'empty') { render(); return; }
     if (p.intent === 'summary') { go('summary'); speakSummary(); return; }
     if (p.intent === 'balance') { return doBalance(p.nameTokens); }
+    if (p.intent === 'deleteCustomer') { return doDeleteCustomer(p.nameTokens); }
     if (p.intent === 'undo' || p.intent === 'fix') { return doCorrection(p); }
     return startEntry(p);
   }
 
   function resolveCustomer(nameTokens) {
-    var m = P.matchCustomers(nameTokens, data.customers);
+    var m = P.matchCustomers(nameTokens, liveCustomers());
     if (m.exact.length === 1) return { cust: m.exact[0] };
     if (m.exact.length > 1) return { options: m.exact };
     if (m.partial.length === 1) return { cust: m.partial[0] };
@@ -529,6 +784,20 @@
       if (!pick) { render(); return ask(T('समझ नहीं आया। बटन दबाइए।', 'I did not catch that. Please tap a button.')); }
       return pickWho(pick.id);
     }
+    if (pd.kind === 'delCustName') {
+      var nt = P.tokenize(text);
+      ui.pending = null;
+      return doDeleteCustomer(nt);
+    }
+    if (pd.kind === 'delCust') {
+      var c = custById(pd.cid);
+      var yn3 = P.parseYesNo(text);
+      if (yn3 === 'no') return cancelDeleteCustomer();
+      var mc = c ? P.matchCustomers(P.tokenize(text), [c]) : { exact: [], partial: [] };
+      var isDelWord = /\b(delete|hatao|hata|remove)\b|हटाओ|हटा|डिलीट/i.test(text);
+      if (yn3 === 'yes' || mc.exact.length || mc.partial.length || isDelWord) return executeDeleteCustomer(pd.cid);
+      render(); return ask(T('पक्का करने के लिए “हाँ” या “नहीं” बोलिए, या नीचे नाम लिखिए।', 'Say “yes” or “no” to confirm, or type the name below.'));
+    }
   }
 
   function doCorrection(p) {
@@ -547,20 +816,113 @@
   }
   // deleting a sale also removes the part-payment that was recorded with it
   function removeEntry(en) {
-    var b = clone(en); en.del = true; logChange('delete', en, b);
-    data.entries.filter(function (x) { return x.partOf === en.id && !x.del; }).forEach(function (x) { var bx = clone(x); x.del = true; logChange('delete', x, bx); });
+    var now = Date.now();
+    var b = clone(en); en.del = true; en.delAt = now; en.delWithCust = false; logChange('delete', en, b);
+    data.entries.filter(function (x) { return x.partOf === en.id && !x.del; }).forEach(function (x) {
+      var bx = clone(x); x.del = true; x.delAt = now; x.delWithCust = false; logChange('delete', x, bx);
+    });
+  }
+  function restoreEntryById(eid) {
+    var en = data.entries.filter(function (x) { return x.id === eid; })[0];
+    if (!en || !en.del) return;
+    var b = clone(en); en.del = false; en.delAt = null; en.delWithCust = false; logChange('restore', en, b);
+    data.entries.filter(function (x) { return x.partOf === en.id && x.del && !x.delWithCust; }).forEach(function (x) {
+      var bx = clone(x); x.del = false; x.delAt = null; x.delWithCust = false; logChange('restore', x, bx);
+    });
+    save(); render(); toast(T('वापस आ गया', 'Restored ✓'));
   }
   function applyCorrection(pd) {
     var en = pd.entry, before = clone(en);
     if (pd.mode === 'delete') { removeEntry(en); }
     else { en.amount = pd.newAmount; en.lines = null; if (en.type !== 'payment') en.discount = Math.min(en.discount || 0, en.amount); logChange('edit', en, before); }
-    save(); ui.pending = null; render(); toast(T('हो गया ✓', 'Done ✓'));
+    save(); ui.pending = null; render();
+    if (pd.mode === 'delete') toast(T('हटा दिया', 'Deleted'), function () { restoreEntryById(en.id); });
+    else toast(T('हो गया ✓', 'Done ✓'));
     say(T('ठीक है, हो गया। ' + custById(en.cid).name + ' का कुल बाकी ' + balanceOf(en.cid) + ' रुपये।', 'Done. ' + custById(en.cid).name + ' now owes ' + balanceOf(en.cid) + ' rupees.'));
+  }
+
+  function startDeleteCustomer(cid) {
+    var c = custById(cid); if (!c || c.del) return;
+    var bal = balanceOf(cid);
+    var count = liveEntries().filter(function (e) { return e.cid === cid; }).length;
+    ui.pending = { kind: 'delCust', cid: c.id, name: c.name, bal: bal, count: count, returnScreen: ui.screen === 'detail' ? 'detail' : 'home' };
+    ui.msg = '';
+    render();
+    ask(T(c.name + ' को हटाना है? इनका बैलेंस ' + bal + ' रुपये है और ' + count + ' एंट्री हैं। पक्का करने के लिए हाँ बोलिए या नाम लिखिए।',
+      'Delete ' + c.name + '? Balance is ' + bal + ' rupees with ' + count + ' entries. Say yes or type the name to confirm.'));
+  }
+  function cancelDeleteCustomer() {
+    var ret = ui.pending && ui.pending.returnScreen ? ui.pending.returnScreen : 'home';
+    ui.pending = null; ui.msg = ''; ui.screen = ret; render();
+    say(T('ठीक है, रद्द किया।', 'Okay, cancelled.'));
+  }
+  function executeDeleteCustomer(cid) {
+    var c = custById(cid); if (!c || c.del) return;
+    var now = Date.now(), bal = balanceOf(cid);
+    var live = data.entries.filter(function (e) { return e.cid === cid && !e.del; });
+    takeSnapshot('before-delete-customer', true);
+    c.del = true; c.delAt = now;
+    live.forEach(function (e) { e.del = true; e.delAt = now; e.delWithCust = true; });
+    logCust('delete', c, { name: c.name, balance: bal, count: live.length }, null);
+    save();
+    ui.pending = null; ui.editing = null; ui.reminder = null;
+    if (ui.selected === cid) { ui.selected = null; ui.screen = 'ledger'; }
+    render();
+    toast(T(c.name + ' को हटाया', 'Deleted ' + c.name), function () { restoreCustomer(cid); });
+    say(T(c.name + ' को रीसायकल बिन में भेज दिया।', c.name + ' moved to Recycle bin.'));
+  }
+  function restoreCustomer(cid) {
+    var c = custById(cid); if (!c || !c.del) return;
+    c.del = false; c.delAt = null;
+    var restored = 0;
+    data.entries.forEach(function (e) {
+      if (e.cid === cid && e.del && e.delWithCust) { e.del = false; e.delAt = null; e.delWithCust = false; restored++; }
+    });
+    var bal = balanceOf(cid);
+    logCust('restore', c, null, { name: c.name, balance: bal, count: restored });
+    save(); render(); toast(T(c.name + ' वापस आ गया ✓', c.name + ' restored ✓'));
+  }
+  function purgeCustomerForever(cid) {
+    var c = custById(cid); if (!c) return;
+    takeSnapshot('before-purge', true);
+    var count = data.entries.filter(function (e) { return e.cid === cid; }).length;
+    logCust('purge', c, { name: c.name, count: count }, null);
+    data.customers = data.customers.filter(function (x) { return x.id !== cid; });
+    data.entries = data.entries.filter(function (e) { return e.cid !== cid; });
+    ui.confirmPurge = null;
+    save(true); render(); toast(T('हमेशा के लिए हटा दिया', 'Deleted forever'));
+  }
+  function purgeEntryForever(eid) {
+    var en = data.entries.filter(function (x) { return x.id === eid; })[0]; if (!en) return;
+    takeSnapshot('before-purge', true);
+    var drop = {}; drop[en.id] = true;
+    logChange('purge', en, clone(en));
+    data.entries.filter(function (x) { return x.partOf === en.id && x.del && !x.delWithCust; }).forEach(function (x) {
+      drop[x.id] = true; logChange('purge', x, clone(x));
+    });
+    data.entries = data.entries.filter(function (x) { return !drop[x.id]; });
+    ui.confirmPurge = null;
+    save(true); render(); toast(T('हमेशा के लिए हटा दिया', 'Deleted forever'));
+  }
+  function doDeleteCustomer(nameTokens) {
+    if (!nameTokens.length) {
+      ui.pending = { kind: 'delCustName' }; render();
+      return ask(T('किस ग्राहक को हटाना है?', 'Which customer do you want to delete?'));
+    }
+    var r = resolveCustomer(nameTokens);
+    if (r.cust) return startDeleteCustomer(r.cust.id);
+    if (r.options) {
+      ui.pending = { kind: 'who', options: r.options, then: 'delCust' }; render();
+      return ask(T('कौन से ' + P.displayName(nameTokens) + '? ', 'Which ' + P.displayName(nameTokens) + '? ') + r.options.map(function (o) { return o.name; }).join(', ') + '.');
+    }
+    ui.msg = T('यह ग्राहक नहीं मिला: ', 'Customer not found: ') + P.displayName(nameTokens); render();
+    say(T('यह ग्राहक नहीं मिला।', 'Customer not found.'));
   }
 
   function pickWho(cid) {
     var pd = ui.pending; if (!pd) return;
     if (pd.then === 'balance') { ui.pending = null; return showBalance(cid); }
+    if (pd.then === 'delCust') { ui.pending = null; return startDeleteCustomer(cid); }
     pd.draft.cid = cid; pd.draft.name = custById(cid).name; ui.pending = null; continueEntry(pd.draft);
   }
 
@@ -591,7 +953,7 @@
     var sum = function (type) { return t.filter(function (e) { return e.type === type; }).reduce(function (s, e) { return s + netOf(e); }, 0); };
     var credit = sum('credit'), cash = sum('cash'), pay = sum('payment');
     var disc = t.reduce(function (s, e) { return s + (e.discount || 0); }, 0);
-    var top = data.customers.map(function (c) { return { c: c, b: balanceOf(c.id) }; })
+    var top = liveCustomers().map(function (c) { return { c: c, b: balanceOf(c.id) }; })
       .filter(function (x) { return x.b > 0; }).sort(function (a, b) { return b.b - a.b; }).slice(0, 3);
     return { sales: credit + cash, credit: credit, cash: cash, pay: pay, disc: disc, top: top, count: t.length };
   }
@@ -604,7 +966,12 @@
   }
 
   // ---------- navigation ----------
-  function go(screen, id) { ui.screen = screen; ui.selected = id || null; ui.reminder = null; ui.editing = null; ui.msg = ''; render(); window.scrollTo(0, 0); }
+  function go(screen, id) {
+    if (ui.pending && (ui.pending.kind === 'delCust' || ui.pending.kind === 'delCustName')) ui.pending = null;
+    ui.screen = screen; ui.selected = id || null; ui.reminder = null; ui.editing = null; ui.confirmPurge = null; ui.msg = '';
+    if (screen === 'settings') { purgeExpired(); refreshSnapshots(); }
+    render(); window.scrollTo(0, 0);
+  }
 
   // ---------- views ----------
   function bill(x) {   // item lines of a bill, one row each
@@ -687,11 +1054,40 @@
     }
     if (pd.kind === 'amount') return '<div class="ask">' + T('कितने रुपये? बोलिए या नीचे लिखिए', 'How many rupees? Say it or type below') + '</div>';
     if (pd.kind === 'name') return '<div class="ask">' + T('किसके नाम पर लिखूँ? बोलिए या नीचे लिखिए', 'Whose name? Say it or type below') + '</div>';
+    if (pd.kind === 'delCustName') return '<div class="ask">' + T('किस ग्राहक को हटाना है? बोलिए या नीचे लिखिए', 'Which customer to delete? Say it or type below') + '</div>';
     return '';
   }
 
+  function restoreOfferHtml() {
+    var s = ui.restoreOffer;
+    if (!s) return '';
+    return '<div class="card slip" id="restoreOfferCard"><strong>' + T('ऑटो-बैकअप मिला', 'Auto-backup found') + '</strong>' +
+      '<p>' + T('फ़ोन में सेव किया हुआ डेटा गायब या खराब मिला। आख़िरी ऑटो-बैकअप (' + dateStr(s.ts) + ' · ' + s.custCount + ' ग्राहक · ' + s.entryCount + ' एंट्री) से वापस लाएँ?',
+        'Saved data was missing or damaged. Restore from your latest auto-backup (' + dateStr(s.ts) + ' · ' + s.custCount + ' customers · ' + s.entryCount + ' entries)?') + '</p>' +
+      '<div class="row"><button class="btn go" data-act="acceptRestoreOffer">' + T('हाँ, वापस लाएँ ✓', 'Restore backup ✓') + '</button>' +
+      '<button class="btn" data-act="dismissRestoreOffer">' + T('नया शुरू करें', 'Start fresh') + '</button></div></div>';
+  }
+
+  function delCustConfirmView() {
+    var pd = ui.pending;
+    if (!pd || pd.kind !== 'delCust') return '';
+    var owedStr = pd.bal > 0 ? fmt(pd.bal) : (pd.bal < 0 ? T('एडवांस ', 'Advance ') + fmt(-pd.bal) : T('कुछ नहीं (₹0)', 'Nothing (₹0)'));
+    var h = '<div class="card slip" id="delCustConfirm"><div class="slip-name">' + T('ग्राहक हटाएँ?', 'Delete customer?') + '</div>';
+    h += '<div class="big">' + esc(pd.name) + '</div>';
+    h += '<div class="stats"><div><div class="muted">' + T('बैलेंस', 'Balance') + '</div><div class="amt ' + (pd.bal > 0 ? 'owe' : 'clear') + '">' + fmt(pd.bal) + '</div></div>' +
+      '<div><div class="muted">' + T('बाकी देना है', 'Amount owed') + '</div><div class="amt ' + (pd.bal > 0 ? 'owe' : 'clear') + '">' + owedStr + '</div></div>' +
+      '<div><div class="muted">' + T('एंट्री की संख्या', 'Entries') + '</div><div class="amt">' + pd.count + '</div></div></div>';
+    h += '<p class="muted" style="margin-top:10px">' + T('ग्राहक और उनकी सारी एंट्री 30 दिन के लिए रीसायकल बिन में जाएँगी। बाकी ग्राहकों का हिसाब नहीं बदलेगा।', 'This customer and all their entries will move to the Recycle bin for 30 days. Other customers’ balances will not change.') + '</p>';
+    if (ui.msg) h += '<div class="msg">' + esc(ui.msg) + '</div>';
+    h += '<form id="delCustForm"><label for="delCustIn">' + T('पक्का करने के लिए “' + esc(pd.name) + '” या “हाँ” लिखें:', 'Type “' + esc(pd.name) + '” or “yes” to confirm:') + '</label>';
+    h += '<input id="delCustIn" class="field" autocomplete="off" placeholder="' + esc(pd.name) + '">';
+    h += '<div class="row"><button class="btn no" type="submit">' + T('हटाएँ ✓', 'Delete customer ✓') + '</button><button class="btn" type="button" data-act="cancelDelCust">' + T('रद्द करें ✗', 'Cancel ✗') + '</button></div></form>';
+    h += micBar(T('या बोलकर पक्का करें: “हाँ” या “नहीं”', 'Or confirm by voice: say “yes” or “no”'));
+    return h + '</div>';
+  }
+
   function ledgerView() {
-    var rows = data.customers.map(function (c) { return { c: c, b: balanceOf(c.id) }; }).sort(function (a, b) { return b.b - a.b; });
+    var rows = liveCustomers().map(function (c) { return { c: c, b: balanceOf(c.id) }; }).sort(function (a, b) { return b.b - a.b; });
     var total = rows.reduce(function (s, r) { return s + Math.max(0, r.b); }, 0);
     var h = '<div class="card center"><div class="muted">' + T('कुल बाकी', 'Total outstanding') + '</div><div class="big owe">' + fmt(total) + '</div></div>';
     h += '<div class="card"><ul class="list">' + rows.map(function (r) {
@@ -727,7 +1123,7 @@
   }
 
   function detailView() {
-    var c = custById(ui.selected); if (!c) return ledgerView();
+    var c = custById(ui.selected); if (!c || c.del) return ledgerView();
     var bal = balanceOf(c.id);
     var es = data.entries.filter(function (e) { return e.cid === c.id; }).sort(function (a, b) { return a.ts - b.ts; });
     var run = 0;
@@ -751,6 +1147,7 @@
       h += '<div class="row" style="margin-top:8px"><button class="btn" data-act="copyRem">' + T('कॉपी करें', 'Copy') + '</button><a class="btn go" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="' + waLink(c, ui.reminder) + '">WhatsApp' + (c.phone ? '' : T(' (नंबर नहीं)', ' (no number)')) + '</a></div></div>';
     }
     h += '<div class="card"><strong>' + T('पूरा हिसाब', 'Full history') + '</strong><div class="muted">' + T('किसी एंट्री पर दबाकर बदलें या हटाएँ', 'Tap an entry to edit or delete') + '</div><ul class="list">' + lines + '</ul></div>';
+    h += '<div class="footer"><button class="btn no" data-act="delCust" data-v="' + c.id + '">' + T('ग्राहक हटाएँ', 'Delete customer') + '</button></div>';
     return h;
   }
 
@@ -769,25 +1166,37 @@
     return { since: since, due: due };
   }
   function recoverRows() {
-    return data.customers.map(function (c) {
+    return liveCustomers().map(function (c) {
       var b = balanceOf(c.id); if (b <= 0) return null;
       var inf = dueInfo(c.id);
       return { c: c, b: b, since: inf.since, due: inf.due, age: inf.since ? Math.floor((Date.now() - inf.since) / DAY) : 0, overdue: !!(inf.due && inf.due < Date.now()) };
     }).filter(Boolean);
   }
   function nudgeHtml() {
+    var h = '';
+    if (ui.persistState === 'denied' && !ui.persistDismissed) {
+      h += '<div class="msg" id="persistWarnHome">' + T('चेतावनी: ब्राउज़र ने स्थायी स्टोरेज की अनुमति नहीं दी। फ़ोन भरने पर डेटा हट सकता है — कृपया बैकअप फ़ाइल सहेजें।', 'Warning: browser denied persistent storage. Data may be cleared if phone storage runs low — please save a backup file.') +
+        ' <button class="link" data-act="goSettings">' + T('बैकअप', 'Backup') + '</button> · <button class="link" data-act="dismissPersist">' + T('बंद करें', 'Dismiss') + '</button></div>';
+    }
     var st = data.settings;
-    if (Date.now() - (st.nudgeAt || 0) < 7 * DAY) return '';
+    if (Date.now() - (st.nudgeAt || 0) < 7 * DAY) return h;
     var rows = recoverRows(), lines = [];
     var old = rows.filter(function (r) { return r.age >= 30; }).length, od = rows.filter(function (r) { return r.overdue; }).length;
     if (old) lines.push(T(old + ' ग्राहकों का बाकी 30 दिन से पुराना', old + ' customer(s) owe for 30+ days'));
     if (od) lines.push(T(od + ' ग्राहकों की देने की तारीख निकल गई', od + ' promised date(s) have passed'));
-    if (liveEntries().length > 3 && Date.now() - (st.lastBackup || 0) > 7 * DAY) lines.push(T('बैकअप डाउनलोड कीजिए', 'Please download a backup'));
-    if (!lines.length) return '';
+    var needBackup = liveEntries().length > 3 && Date.now() - (st.lastBackup || 0) > 7 * DAY;
+    if (needBackup) {
+      if (!st.lastBackup) lines.push(T('अब तक कोई बैकअप फ़ाइल नहीं ली गई है — फ़ोन के बाहर बैकअप सहेजें।', 'No backup file saved yet — save a backup outside this phone.'));
+      else {
+        var bDays = Math.floor((Date.now() - st.lastBackup) / DAY);
+        lines.push(T('आख़िरी बैकअप ' + bDays + ' दिन पहले लिया था — कृपया नया बैकअप सहेजें।', 'Last backup was ' + bDays + ' days ago — please save a fresh backup.'));
+      }
+    }
+    if (!lines.length) return h;
     var btns = (old || od ? '<button class="btn sm" data-act="goRecover">' + T('वसूली देखें', 'See recovery') + '</button>' : '') +
-      (lines.length > (old ? 1 : 0) + (od ? 1 : 0) ? '<button class="btn sm" data-act="goSettings">' + T('बैकअप', 'Backup') + '</button>' : '') +
+      (needBackup ? '<button class="btn sm go" data-act="dlBackup">' + T('अभी बैकअप लें', 'Backup now') + '</button><button class="btn sm" data-act="goSettings">' + T('बैकअप', 'Backup') + '</button>' : '') +
       '<button class="btn sm" data-act="dismissNudge">' + T('बाद में', 'Later') + '</button>';
-    return '<div class="nudge">' + lines.join('<br>') + '<div class="row tight" style="margin-top:8px">' + btns + '</div></div>';
+    return h + '<div class="nudge">' + lines.join('<br>') + '<div class="row tight" style="margin-top:8px">' + btns + '</div></div>';
   }
 
   function recoverView() {
@@ -846,6 +1255,57 @@
     a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
+  function shareOrDownload(name, mime, text, onDone) {
+    var file = null;
+    try { if (typeof File === 'function') file = new File([text], name, { type: mime }); } catch (e) {}
+    if (file && navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+      navigator.share({ files: [file], title: name, text: T('खाता बैकअप फ़ाइल', 'Khata backup file') })
+        .then(function () { if (onDone) onDone(true); toast(T('बैकअप शेयर किया गया ✓', 'Backup shared ✓')); })
+        .catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          download(name, mime, text);
+          if (onDone) onDone(false);
+        });
+      return;
+    }
+    download(name, mime, text);
+    if (onDone) onDone(false);
+  }
+
+  function binItemsHtml() {
+    var now = Date.now();
+    var items = [];
+    data.customers.filter(function (c) { return c.del; }).forEach(function (c) {
+      var cnt = data.entries.filter(function (e) { return e.cid === c.id && e.delWithCust; }).length;
+      items.push({ kind: 'cust', id: c.id, delAt: c.delAt || now, title: c.name, sub: T('ग्राहक · ' + cnt + ' एंट्री', 'Customer · ' + cnt + ' entries') });
+    });
+    data.entries.filter(function (e) {
+      if (!e.del || e.delWithCust) return false;
+      var c = custById(e.cid);
+      if (c && c.del) return false;
+      if (e.partOf) {
+        var parent = data.entries.filter(function (p) { return p.id === e.partOf; })[0];
+        if (parent && parent.del) return false;
+      }
+      return true;
+    }).forEach(function (e) {
+      var c = custById(e.cid);
+      items.push({ kind: 'entry', id: e.id, delAt: e.delAt || now, title: (c ? c.name : '?') + ' · ' + fmt(netOf(e)), sub: typeName(e.type) + (itemText(e) ? ' · ' + itemText(e) : '') });
+    });
+    items.sort(function (a, b) { return b.delAt - a.delAt; });
+    if (!items.length) return { count: 0, html: '<li class="muted">' + T('रीसायकल बिन खाली है', 'Recycle bin is empty') + '</li>' };
+    var html = items.map(function (it) {
+      var leftDays = Math.max(0, Math.ceil((it.delAt + BIN_MS - now) / DAY));
+      var confirming = ui.confirmPurge && ui.confirmPurge.kind === it.kind && ui.confirmPurge.id === it.id;
+      var btns = confirming
+        ? '<div class="msg">' + T('पक्का हमेशा के लिए हटाएँ? यह वापस नहीं आ सकता।', 'Delete forever? This cannot be undone.') + '</div>' +
+          '<div class="row tight"><button class="btn no sm" data-act="confirmPurgeYes">' + T('हाँ, हमेशा के लिए हटाएँ', 'Yes, delete forever') + '</button><button class="btn sm" data-act="confirmPurgeNo">' + T('रद्द करें', 'Cancel') + '</button></div>'
+        : '<div class="row tight" style="margin-top:6px"><button class="btn sm" data-act="' + (it.kind === 'cust' ? 'binRestoreCust' : 'binRestoreEntry') + '" data-v="' + esc(it.id) + '">' + T('वापस लाएँ', 'Restore') + '</button>' +
+          '<button class="btn no sm" data-act="' + (it.kind === 'cust' ? 'binPurgeCust' : 'binPurgeEntry') + '" data-v="' + esc(it.id) + '">' + T('हमेशा के लिए हटाएँ', 'Delete forever') + '</button></div>';
+      return '<li style="flex-direction:column"><div><strong>' + esc(it.title) + '</strong><br><span class="muted">' + esc(it.sub) + ' · ' + T(leftDays + ' दिन बाकी', leftDays + ' days left') + '</span></div>' + btns + '</li>';
+    }).join('');
+    return { count: items.length, html: html };
+  }
 
   function settingsView() {
     var st = data.settings;
@@ -854,16 +1314,30 @@
       '<div class="muted" style="margin-top:6px">' + T('ऐप और बोली गई आवाज़ दोनों इसी भाषा में होंगे। बोलकर हिंदी और अंग्रेज़ी मिलाकर कुछ भी लिखा जा सकता है।', 'The app and its spoken replies use this language. You can still mix Hindi and English words when you speak an entry.') + '</div></div>';
     h += '<div class="card"><strong>' + T('दुकान का नाम', 'Shop name') + '</strong><input id="shopIn" class="field" placeholder="' + T('जैसे: शर्मा किराना', 'e.g. Sharma Kirana') + '" value="' + esc(st.shop || '') + '"><button class="btn go" data-act="saveShop">' + T('सहेजें', 'Save') + '</button><div class="muted">' + T('रसीद और याद दिलाने वाले संदेश में दिखेगा', 'Shown on receipts and reminders') + '</div></div>';
     h += '<div class="card"><strong>' + T('बैकअप', 'Backup') + '</strong><div class="muted">' + T('आख़िरी बैकअप: ', 'Last backup: ') + (st.lastBackup ? dateStr(st.lastBackup) : T('कभी नहीं', 'never')) + '</div>';
+    if (ui.persistState === 'denied') h += '<div class="msg" id="persistWarnSettings">' + T('चेतावनी: ब्राउज़र ने स्थायी स्टोरेज की अनुमति नहीं दी। फ़ोन भरने पर डेटा हट सकता है — कृपया नियमित बैकअप डाउनलोड/शेयर करें।', 'Warning: browser denied persistent storage. Data may be cleared if storage runs low — please download or share backups regularly.') + '</div>';
+    if (ui.msg) h += '<div class="msg">' + esc(ui.msg) + '</div>';
     h += '<div class="row" style="margin-top:8px"><button class="btn go" data-act="dlBackup">' + T('बैकअप डाउनलोड', 'Download backup') + '</button><button class="btn" data-act="dlCsv">CSV (Excel)</button></div>';
     h += '<label style="display:block;margin-top:12px">' + T('बैकअप से वापस लाएँ', 'Restore from a backup file') + '</label><input id="restoreIn" class="field" type="file" accept=".json,application/json"></div>';
+    h += '<div class="card"><strong>' + T('ऑटो बैकअप', 'Backups') + '</strong><div class="muted">' + T('हर 5 मिनट में (आख़िरी 10 + 7 दिन तक रोज़ाना) अपने आप सहेजा जाता है', 'Auto-saved at most once per 5 min (last 10 + daily for 7 days)') + '</div><ul class="list" id="backupsList">' + backupsListHtml() + '</ul></div>';
+    var bin = binItemsHtml();
+    h += '<div class="card" id="recycleBinCard"><strong>' + T('रीसायकल बिन', 'Recycle bin') + ' (' + bin.count + ')</strong><div class="muted">' + T('हटाए गए ग्राहक और एंट्री 30 दिन तक रहते हैं, फिर हमेशा के लिए हट जाते हैं', 'Deleted customers and entries stay for 30 days, then are purged forever') + '</div><ul class="list" id="binList">' + bin.html + '</ul></div>';
     h += '<div class="card"><strong>' + T('पिन', 'PIN lock') + '</strong>';
     if (st.pinHash) h += '<div class="muted">' + T('पिन चालू है', 'PIN is ON') + '</div><div class="row" style="margin-top:8px"><button class="btn" data-act="lockNow">' + T('अभी लॉक करें', 'Lock now') + '</button><button class="btn no" data-act="pinRemove">' + T('पिन हटाएँ', 'Remove PIN') + '</button></div>';
     else h += '<input id="pinNew" class="field" type="password" inputmode="numeric" maxlength="6" placeholder="' + T('4-6 अंक', '4-6 digits') + '"><button class="btn go" data-act="pinSet">' + T('पिन लगाएँ', 'Set PIN') + '</button>';
     h += '<div class="muted" style="margin-top:6px">' + T('यह दूसरों को खाता खोलने से रोकता है। डेटा इसी फ़ोन में रहता है और इन्क्रिप्ट नहीं होता।', 'Stops casual snooping only. Data stays on this phone and is not encrypted.') + '</div></div>';
     var logs = data.log.slice().reverse().slice(0, 30);
     h += '<details class="card"><summary class="sum-h">' + T('बदलाव का इतिहास', 'Change history') + ' (' + logs.length + ')</summary><ul class="list">' + (logs.length ? logs.map(function (l) {
-      var b = l.before || {}, a2 = l.after || {};
-      var what = l.action === 'delete' ? T('हटाया ', 'Deleted ') + fmt(b.amount) : l.action === 'restore' ? T('वापस लाया ', 'Restored ') + fmt(a2.amount) : T('बदला ', 'Edited ') + fmt(b.amount) + (b.discount ? ' (−' + b.discount + ')' : '') + ' → ' + fmt(a2.amount) + (a2.discount ? ' (−' + a2.discount + ')' : '');
+      var b = l.before || {}, a2 = l.after || {}, what;
+      if (l.kind === 'customer') {
+        what = l.action === 'delete' ? T('ग्राहक हटाया (' + (b.count || 0) + ' एंट्री)', 'Deleted customer (' + (b.count || 0) + ' entries)')
+          : l.action === 'restore' ? T('ग्राहक वापस लाया (' + (a2.count || 0) + ' एंट्री)', 'Restored customer (' + (a2.count || 0) + ' entries)')
+          : T('ग्राहक हमेशा के लिए हटाया (' + (b.count || 0) + ' एंट्री)', 'Purged customer (' + (b.count || 0) + ' entries)');
+      } else {
+        what = l.action === 'delete' ? T('हटाया ', 'Deleted ') + fmt(b.amount)
+          : l.action === 'restore' ? T('वापस लाया ', 'Restored ') + fmt(a2.amount)
+          : l.action === 'purge' ? T('हमेशा के लिए हटाया ', 'Purged ') + fmt(b.amount)
+          : T('बदला ', 'Edited ') + fmt(b.amount) + (b.discount ? ' (−' + b.discount + ')' : '') + ' → ' + fmt(a2.amount) + (a2.discount ? ' (−' + a2.discount + ')' : '');
+      }
       return '<li><div><strong>' + esc(l.cname) + '</strong><br><span class="muted">' + dateStr(l.ts) + '</span></div><div class="amt" style="white-space:normal;text-align:right">' + what + '</div></li>';
     }).join('') : '<li>' + T('अभी कोई बदलाव नहीं', 'No changes yet') + '</li>') + '</ul></details>';
     h += '<div class="footer"><button class="link" data-act="reset">' + T('डेमो डेटा रीसेट', 'Reset demo data') + '</button></div>';
@@ -887,16 +1361,18 @@
     return h;
   }
 
-  var TYPING_IDS = ['typedIn', 'discIn', 'dueIn'];
+  var TYPING_IDS = ['typedIn', 'discIn', 'dueIn', 'delCustIn'];
   function screenHtml() {
+    var top = restoreOfferHtml();
+    if (ui.pending && ui.pending.kind === 'delCust') return top + delCustConfirmView();
     switch (ui.screen) {
-      case 'home': return homeView();
-      case 'ledger': return ledgerView();
-      case 'detail': return detailView();
-      case 'recover': return recoverView();
-      case 'receipt': return receiptView();
-      case 'settings': return settingsView();
-      default: return summaryView();
+      case 'home': return top + homeView();
+      case 'ledger': return top + ledgerView();
+      case 'detail': return top + detailView();
+      case 'recover': return top + recoverView();
+      case 'receipt': return top + receiptView();
+      case 'settings': return top + settingsView();
+      default: return top + summaryView();
     }
   }
   function render() {
@@ -957,6 +1433,7 @@
     }
     else if (act === 'setSort') { ui.sort = v; render(); }
     else if (act === 'dismissNudge') { data.settings.nudgeAt = Date.now(); save(); render(); }
+    else if (act === 'dismissPersist') { ui.persistDismissed = true; render(); }
     else if (act === 'savePhone') {
       var c3 = custById(ui.selected), ph = document.getElementById('phoneIn').value.trim();
       if (ph && String(ph).replace(/\D/g, '').length < 10) { toast(T('10 अंकों का नंबर डालिए', 'Enter a 10-digit number')); return; }
@@ -983,17 +1460,54 @@
     }
     else if (act === 'delEntry') {
       var en2 = data.entries.filter(function (x) { return x.id === ui.editing; })[0]; if (!en2) return;
-      if (!confirm(T('यह एंट्री हटाएँ? इतिहास में रहेगी।', 'Delete this entry? It stays in the history.'))) return;
-      removeEntry(en2); save(); ui.editing = null; render(); toast(T('हटा दिया', 'Deleted'));
+      removeEntry(en2); save(); ui.editing = null; render();
+      toast(T('हटा दिया', 'Deleted'), function () { restoreEntryById(en2.id); });
     }
     else if (act === 'restoreEntry') {
       var en3 = data.entries.filter(function (x) { return x.id === ui.editing; })[0]; if (!en3) return;
-      var b3 = clone(en3); en3.del = false; logChange('restore', en3, b3); save(); ui.editing = null; render(); toast(T('वापस आ गया', 'Restored ✓'));
+      ui.editing = null; restoreEntryById(en3.id);
+    }
+    else if (act === 'delCust') { startDeleteCustomer(v); }
+    else if (act === 'cancelDelCust') { cancelDeleteCustomer(); }
+    else if (act === 'binRestoreCust') { restoreCustomer(v); }
+    else if (act === 'binRestoreEntry') { restoreEntryById(v); }
+    else if (act === 'binPurgeCust') { ui.confirmPurge = { kind: 'cust', id: v }; render(); }
+    else if (act === 'binPurgeEntry') { ui.confirmPurge = { kind: 'entry', id: v }; render(); }
+    else if (act === 'confirmPurgeNo') { ui.confirmPurge = null; render(); }
+    else if (act === 'confirmPurgeYes') {
+      if (ui.confirmPurge) {
+        if (ui.confirmPurge.kind === 'cust') purgeCustomerForever(ui.confirmPurge.id);
+        else purgeEntryForever(ui.confirmPurge.id);
+      }
+    }
+    else if (act === 'restoreSnap') {
+      var snap = ui.snapshots.filter(function (s) { return s.id === v; })[0];
+      if (!snap || !snap.data) return;
+      takeSnapshot('before-snapshot-restore', true);
+      var pinS = data.settings.pinHash, langS = data.settings.lang;
+      data = fix(clone(snap.data));
+      if (pinS) data.settings.pinHash = pinS;
+      data.settings.lang = langS;
+      save(true); ui.pending = null; ui.confirmPurge = null; ui.msg = '';
+      refreshSnapshots(); render(); toast(T('बैकअप वापस आ गया ✓', 'Backup restored ✓'));
+    }
+    else if (act === 'acceptRestoreOffer') {
+      if (!ui.restoreOffer || !ui.restoreOffer.data) return;
+      data = fix(clone(ui.restoreOffer.data));
+      ui.restoreOffer = null; ui.msg = '';
+      purgeExpired(); save(true); refreshSnapshots(); render();
+      toast(T('बैकअप वापस आ गया ✓', 'Backup restored ✓'));
+    }
+    else if (act === 'dismissRestoreOffer') {
+      ui.restoreOffer = null; save(); render();
     }
     else if (act === 'saveShop') { data.settings.shop = document.getElementById('shopIn').value.trim(); save(); toast(T('सहेजा', 'Saved ✓')); }
     else if (act === 'dlBackup') {
-      data.settings.lastBackup = Date.now(); save();
-      download('khata-backup-' + isoDate(Date.now()) + '.json', 'application/json', JSON.stringify(data, null, 2)); render();
+      var payload = JSON.stringify(makeBackupObject(), null, 2);
+      var fname = 'khata-backup-' + isoDate(Date.now()) + '.json';
+      shareOrDownload(fname, 'application/json', payload, function () {
+        data.settings.lastBackup = Date.now(); save(); render();
+      });
     }
     else if (act === 'dlCsv') download('khata-' + isoDate(Date.now()) + '.csv', 'text/csv;charset=utf-8', csvText());
     else if (act === 'pinSet') {
@@ -1001,10 +1515,15 @@
       if (!/^\d{4,6}$/.test(pv)) { toast(T('4 से 6 अंक डालिए', 'Enter 4 to 6 digits')); return; }
       data.settings.pinHash = hashPin(pv); ui.unlocked = true; save(); render(); toast(T('पिन लग गया', 'PIN set ✓'));
     }
-    else if (act === 'pinRemove') { if (confirm(T('पिन हटाएँ?', 'Remove the PIN?'))) { data.settings.pinHash = ''; save(); render(); toast(T('पिन हटा', 'PIN removed')); } }
+    else if (act === 'pinRemove') { if (safeConfirm(T('पिन हटाएँ?', 'Remove the PIN?'))) { data.settings.pinHash = ''; save(); render(); toast(T('पिन हटा', 'PIN removed')); } }
     else if (act === 'lockNow') { ui.unlocked = false; ui.msg = ''; render(); }
     else if (act === 'reset') {
-      if (confirm(T('डेमो डेटा वापस लाएँ? सारी नई एंट्री मिट जाएँगी।', 'Restore demo data? All new entries will be erased.'))) { var keepPin = data.settings.pinHash, keepLang = data.settings.lang; data = seed(); data.settings.pinHash = keepPin; data.settings.lang = keepLang; save(); ui.pending = null; ui.heard = ''; render(); toast(T('रीसेट हो गया', 'Reset done')); }
+      if (safeConfirm(T('डेमो डेटा वापस लाएँ? सारी नई एंट्री मिट जाएँगी।', 'Restore demo data? All new entries will be erased.'))) {
+        takeSnapshot('before-reset', true);
+        var keepPin = data.settings.pinHash, keepLang = data.settings.lang;
+        data = seed(); data.settings.pinHash = keepPin; data.settings.lang = keepLang;
+        save(true); ui.pending = null; ui.heard = ''; ui.confirmPurge = null; render(); toast(T('रीसेट हो गया', 'Reset done'));
+      }
     }
   });
   document.addEventListener('input', function (ev) {
@@ -1036,16 +1555,35 @@
     var rd = new FileReader();
     rd.onload = function () {
       try {
-        var obj = JSON.parse(rd.result);
-        if (!obj || !Array.isArray(obj.customers) || !Array.isArray(obj.entries)) throw new Error('bad');
-        if (!confirm(T('इस बैकअप से सब कुछ बदल जाएगा (' + obj.entries.length + ' एंट्री)। ठीक है?', 'Replace everything with this backup (' + obj.entries.length + ' entries)?'))) return;
+        var migrated = migrateBackup(rd.result);
+        if (!safeConfirm(T('इस बैकअप से सब कुछ बदल जाएगा (' + migrated.entries.length + ' एंट्री)। ठीक है?', 'Replace everything with this backup (' + migrated.entries.length + ' entries)?'))) return;
+        takeSnapshot('before-restore', true);
         var pin = data.settings.pinHash, lang0 = data.settings.lang;
-        data = fix(obj); data.settings.pinHash = pin; data.settings.lang = lang0; save(); ui.pending = null; render(); toast(T('बैकअप वापस आ गया', 'Backup restored ✓'));
-      } catch (e) { toast(T('यह बैकअप फ़ाइल सही नहीं है', 'Not a valid backup file')); }
+        data = migrated; data.settings.pinHash = pin; data.settings.lang = lang0;
+        ui.pending = null; ui.msg = ''; ui.confirmPurge = null;
+        purgeExpired(); save(true); refreshSnapshots(); render(); toast(T('बैकअप वापस आ गया', 'Backup restored ✓'));
+      } catch (e) {
+        var errMsg = (e && e.message) ? e.message : T('यह बैकअप फ़ाइल सही नहीं है', 'Not a valid backup file');
+        ui.msg = errMsg; render(); toast(errMsg);
+      }
     };
     rd.readAsText(ev.target.files[0]);
   });
   document.addEventListener('submit', function (ev) {
+    if (ev.target.id === 'delCustForm') {
+      ev.preventDefault();
+      var pd = ui.pending; if (!pd || pd.kind !== 'delCust') return;
+      var c = custById(pd.cid);
+      var val = (document.getElementById('delCustIn').value || '').trim();
+      if (!val) { ui.msg = T('पक्का करने के लिए ग्राहक का नाम या “हाँ” लिखें।', 'Please type the customer name or “yes” to confirm.'); render(); return; }
+      if (P.parseYesNo(val) === 'no') return cancelDeleteCustomer();
+      var mc = c ? P.matchCustomers(P.tokenize(val), [c]) : { exact: [], partial: [] };
+      var ok = P.parseYesNo(val) === 'yes' || (c && val.toLowerCase() === c.name.toLowerCase()) || mc.exact.length > 0 || /^(delete|hatao|हटाओ|हटाएं|हटाएँ)$/i.test(val);
+      if (ok) return executeDeleteCustomer(pd.cid);
+      ui.msg = T('नाम या “हाँ” मेल नहीं खाया। कृपया “' + (c ? c.name : '') + '” या “हाँ” लिखें।', 'Confirmation did not match. Type “' + (c ? c.name : '') + '” or “yes”.');
+      render();
+      return;
+    }
     if (ev.target.id === 'pinForm') {
       ev.preventDefault();
       var pe = document.getElementById('pinIn');
@@ -1062,8 +1600,24 @@
   });
 
   if (window.speechSynthesis) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = function () {}; }
-  save();
-  render();
+  initStoragePersistence();
+  if (loadInfo.emptyOrCorrupted) {
+    render();
+    listSnapshots().then(function (snaps) {
+      ui.snapshots = snaps; ui.snapshotsLoaded = true;
+      if (snaps.length) {
+        ui.restoreOffer = snaps[0];
+        render();
+      } else if (loadInfo.reason === 'empty') {
+        save();
+      }
+    });
+  } else {
+    purgeExpired();
+    save();
+    render();
+    refreshSnapshots();
+  }
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
   }
